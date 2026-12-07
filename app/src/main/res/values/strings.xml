@@ -1,0 +1,53 @@
+<resources>
+    <string name="app_name">Voxa</string>
+    <string name="nav_chat">Chat</string>
+    <string name="nav_voice">Voice</string>
+    <string name="nav_guide">Tech Guide</string>
+
+    <string name="chat_title">Voxa Studio</string>
+    <string name="chat_subtitle">Text &amp; voice personal assistant</string>
+    <string name="chat_input_placeholder">Ask anything or tap the mic…</string>
+    <string name="chat_listening_placeholder">Listening… speak naturally</string>
+    <string name="chat_welcome_headline">What shall we tackle together?</string>
+    <string name="chat_welcome_body">Switch between text and hands-free voice anytime. Pick a mode above to tailor how I think and respond.</string>
+    <string name="chat_new_session">New chat</string>
+    <string name="chat_auto_speak_on">Auto-speak on</string>
+    <string name="chat_auto_speak_off">Auto-speak off</string>
+    <string name="chat_thinking">Thinking…</string>
+    <string name="chat_retry">Retry</string>
+    <string name="chat_copy">Copy</string>
+    <string name="chat_copied">Copied to clipboard</string>
+    <string name="chat_speak">Read aloud</string>
+    <string name="chat_stop_speaking">Stop speaking</string>
+    <string name="chat_send_cd">Send message</string>
+    <string name="chat_mic_cd">Speak with microphone</string>
+    <string name="chat_stop_mic_cd">Stop listening</string>
+    <string name="chat_avatar_cd">Voxa AI assistant emblem</string>
+
+    <string name="voice_title">Voice Studio</string>
+    <string name="voice_subtitle">Hands-free personal assistant</string>
+    <string name="voice_state_idle">Tap the mic and ask anything</string>
+    <string name="voice_state_listening">Listening to you…</string>
+    <string name="voice_state_thinking">Crafting your response…</string>
+    <string name="voice_state_speaking">Speaking response…</string>
+    <string name="voice_you_said">You</string>
+    <string name="voice_voxa_said">Voxa</string>
+    <string name="voice_speed_label">Speech speed</string>
+    <string name="voice_tap_to_speak">Tap to speak</string>
+    <string name="voice_tap_to_stop">Tap to finish</string>
+    <string name="voice_tap_to_interrupt">Tap to interrupt</string>
+    <string name="voice_permission_needed">Microphone permission lets you talk directly to Voxa.</string>
+    <string name="voice_grant_permission">Enable Microphone</string>
+    <string name="voice_recognizer_unavailable">On-device speech recognition is unavailable on this device. You can still type in Chat and hear spoken replies.</string>
+    <string name="voice_go_to_chat">Open Text Chat</string>
+
+    <string name="guide_title">AI Tech &amp; Frameworks</string>
+    <string name="guide_banner_cd">Abstract acoustic and neural network studio banner</string>
+    <string name="guide_banner_kicker">PERSONAL ASSISTANT BLUEPRINT</string>
+    <string name="guide_banner_headline">Trending Stacks &amp; How Voice + Text AI Works</string>
+    <string name="guide_banner_body">Explore the frameworks behind modern assistants and tap any card to ask Voxa for code walkthroughs or learning plans.</string>
+    <string name="guide_pipeline_title">How a Text &amp; Voice Assistant Works</string>
+    <string name="guide_ask_voxa">Ask Voxa about this</string>
+    <string name="guide_why_learn">Why it matters</string>
+    <string name="guide_how_to_use">How you use it</string>
+</resources>

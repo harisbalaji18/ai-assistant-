@@ -1,0 +1,6 @@
+{
+  "name": "Voxa",
+  "description": "Personal text and voice AI assistant with hands-free speech, assistant modes, and an interactive trending AI tech & frameworks guide.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
