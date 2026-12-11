@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.content.Intent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -24,83 +25,132 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddComment
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.EditNote
-import androidx.compose.material.icons.filled.EventNote
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.School
+import androidx.compose.material.icons.filled.SelfImprovement
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.outlined.AddPhotoAlternate
+import androidx.compose.material.icons.outlined.BookmarkAdd
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.RecordVoiceOver
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilledIconButton
-import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.model.AiModelPreset
 import com.example.model.AssistantMode
 import com.example.model.ChatMessage
+import com.example.model.CustomLlmConfig
 import com.example.model.MessageRole
+import com.example.ui.components.GeminiChatComposer
 import com.example.ui.components.MarkdownMessageText
 import com.example.viewmodel.VoxaUiState
+
+private val FOLLOW_UP_REFINEMENTS = listOf(
+    "Show as a data table",
+    "Key facts & numbers",
+    "Give step-by-step details",
+    "Explain simpler"
+)
 
 @Composable
 fun ChatScreen(
     uiState: VoxaUiState,
+    fallbackUserName: String?,
+    onOpenHistoryDrawer: () -> Unit,
+    onSelectModelPreset: (AiModelPreset) -> Unit,
     onSelectMode: (AssistantMode) -> Unit,
     onInputChanged: (String) -> Unit,
+    onPickPhotoClick: () -> Unit,
+    onRemovePhotoClick: () -> Unit,
     onSendClick: () -> Unit,
+    onCancelGeneration: () -> Unit,
     onMicClick: () -> Unit,
     onStopMicClick: () -> Unit,
     onStarterClick: (String) -> Unit,
     onToggleAutoSpeak: () -> Unit,
     onNewChatClick: () -> Unit,
     onSpeakMessage: (ChatMessage) -> Unit,
+    onRegenerateLast: () -> Unit,
+    onRememberMessage: (String) -> Unit,
+    onNotifyCopied: () -> Unit,
     onRetryClick: () -> Unit,
     onDismissError: () -> Unit,
+    onDismissNotice: () -> Unit,
     onOpenVoiceStudio: () -> Unit,
+    onOpenProfileTab: () -> Unit,
+    onOpenLlmStudio: () -> Unit,
+    onSelectCustomLlm: (CustomLlmConfig) -> Unit,
+    onClearCustomLlm: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val listState = rememberLazyListState()
     val clipboardManager = LocalClipboardManager.current
+    val context = LocalContext.current
+
+    val preferredName = uiState.userProfile?.preferredDisplayName(
+        fallback = fallbackUserName?.split(" ")?.firstOrNull().orEmpty().ifBlank { "there" }
+    ) ?: fallbackUserName?.split(" ")?.firstOrNull().orEmpty().ifBlank { "there" }
+
+    val profileCompletion = uiState.userProfile?.completionPercent() ?: 0
+    val activeCustomLlm = uiState.activeCustomLlm
 
     LaunchedEffect(uiState.messages.size, uiState.messages.lastOrNull()?.content?.length) {
         if (uiState.messages.isNotEmpty()) {
@@ -112,24 +162,36 @@ fun ChatScreen(
         modifier = modifier
             .fillMaxSize()
             .imePadding()
-            .widthIn(max = 760.dp)
+            .widthIn(max = 780.dp)
     ) {
-        // Editorial top studio bar
-        ChatTopHeader(
+        GeminiTopBar(
+            selectedPreset = uiState.selectedModelPreset,
+            activeCustomLlm = activeCustomLlm,
+            customLlms = uiState.customLlms,
             autoSpeakEnabled = uiState.autoSpeakReplies,
             hasMessages = uiState.messages.isNotEmpty(),
+            savedChatCount = uiState.conversations.size,
+            onOpenDrawer = onOpenHistoryDrawer,
+            onSelectModelPreset = onSelectModelPreset,
+            onSelectCustomLlm = onSelectCustomLlm,
+            onOpenLlmStudio = onOpenLlmStudio,
             onToggleAutoSpeak = onToggleAutoSpeak,
-            onNewChatClick = onNewChatClick,
-            onOpenVoiceStudio = onOpenVoiceStudio
+            onNewChatClick = onNewChatClick
         )
 
-        // Mode switcher chips
-        ModeSelectorRow(
-            selectedMode = uiState.selectedMode,
-            onSelectMode = onSelectMode
-        )
+        if (activeCustomLlm != null) {
+            ActiveCustomLlmStrip(
+                llm = activeCustomLlm,
+                onManageClick = onOpenLlmStudio,
+                onClearClick = onClearCustomLlm
+            )
+        } else {
+            ModeSelectorRow(
+                selectedMode = uiState.selectedMode,
+                onSelectMode = onSelectMode
+            )
+        }
 
-        // Error banner with Retry
         AnimatedVisibility(
             visible = uiState.errorMessage != null,
             enter = fadeIn(),
@@ -179,49 +241,172 @@ fun ChatScreen(
             }
         }
 
-        // Conversation feed or welcome state
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
+        AnimatedVisibility(
+            visible = uiState.statusNotice != null,
+            enter = fadeIn(),
+            exit = fadeOut()
         ) {
-            if (uiState.messages.isEmpty()) {
-                WelcomeEmptyState(
-                    mode = uiState.selectedMode,
-                    onStarterClick = onStarterClick,
-                    onOpenVoiceStudio = onOpenVoiceStudio
-                )
-            } else {
-                LazyColumn(
-                    state = listState,
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                    modifier = Modifier.fillMaxSize()
+            uiState.statusNotice?.let { notice ->
+                Surface(
+                    onClick = onDismissNotice,
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
                 ) {
-                    items(uiState.messages, key = { it.id }) { message ->
-                        val isSpeakingThis = uiState.voiceState.isSpeaking &&
-                            uiState.voiceState.speakingMessageId == message.id
-                        ChatMessageBubble(
-                            message = message,
-                            isSpeaking = isSpeakingThis,
-                            onCopy = {
-                                clipboardManager.setText(AnnotatedString(message.content))
-                            },
-                            onToggleSpeak = { onSpeakMessage(message) }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.CheckCircle,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = notice,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.weight(1f)
                         )
                     }
                 }
             }
         }
 
-        // Live listening partial caption strip
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+        ) {
+            when {
+                uiState.isLoadingConversation -> {
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            CircularProgressIndicator(strokeWidth = 2.5.dp)
+                            Text(
+                                text = stringResource(R.string.chat_loading_history),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+
+                uiState.messages.isEmpty() -> {
+                    GeminiWelcomeCanvas(
+                        preferredName = preferredName,
+                        profileCompletion = profileCompletion,
+                        memoryCount = uiState.memories.size,
+                        mode = uiState.selectedMode,
+                        activeCustomLlm = activeCustomLlm,
+                        onPickPhoto = onPickPhotoClick,
+                        onStarterClick = onStarterClick,
+                        onOpenVoiceStudio = onOpenVoiceStudio,
+                        onOpenProfileTab = onOpenProfileTab,
+                        onOpenLlmStudio = onOpenLlmStudio
+                    )
+                }
+
+                else -> {
+                    val lastAssistantIndex = uiState.messages.indexOfLast {
+                        it.role == MessageRole.ASSISTANT
+                    }
+                    LazyColumn(
+                        state = listState,
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(18.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        itemsIndexed(uiState.messages, key = { _, msg -> msg.id }) { index, message ->
+                            val isSpeakingThis = uiState.voiceState.isSpeaking &&
+                                uiState.voiceState.speakingMessageId == message.id
+                            val isLatestAssistant = index == lastAssistantIndex
+                            GeminiMessageRow(
+                                message = message,
+                                assistantDisplayName = activeCustomLlm?.name ?: "Voxa",
+                                isSpeaking = isSpeakingThis,
+                                showRegenerate = isLatestAssistant && !uiState.isGenerating,
+                                onCopy = {
+                                    clipboardManager.setText(AnnotatedString(message.content))
+                                    onNotifyCopied()
+                                },
+                                onShare = {
+                                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                        type = "text/plain"
+                                        putExtra(Intent.EXTRA_TEXT, message.content)
+                                    }
+                                    context.startActivity(
+                                        Intent.createChooser(shareIntent, "Share Voxa response")
+                                    )
+                                },
+                                onRemember = { onRememberMessage(message.content) },
+                                onRegenerate = onRegenerateLast,
+                                onToggleSpeak = { onSpeakMessage(message) }
+                            )
+                        }
+
+                        // Smart follow-up chips right below the latest completed assistant turn
+                        val lastMsg = uiState.messages.lastOrNull()
+                        if (!uiState.isGenerating &&
+                            lastMsg?.role == MessageRole.ASSISTANT &&
+                            !lastMsg.isStreaming &&
+                            lastMsg.content.isNotBlank()
+                        ) {
+                            item(key = "follow_up_chips") {
+                                LazyRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    contentPadding = PaddingValues(top = 2.dp, bottom = 6.dp)
+                                ) {
+                                    items(FOLLOW_UP_REFINEMENTS) { chipPrompt ->
+                                        AssistChip(
+                                            onClick = { onStarterClick(chipPrompt) },
+                                            label = {
+                                                Text(
+                                                    text = chipPrompt,
+                                                    style = MaterialTheme.typography.labelMedium
+                                                )
+                                            },
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = Icons.Filled.AutoAwesome,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(15.dp)
+                                                )
+                                            },
+                                            colors = AssistChipDefaults.assistChipColors(
+                                                containerColor = MaterialTheme.colorScheme.surfaceContainerLowest
+                                            ),
+                                            modifier = Modifier.testTag("follow_up_chip")
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         AnimatedVisibility(visible = uiState.voiceState.isListening) {
             Surface(
                 color = MaterialTheme.colorScheme.primaryContainer,
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp)
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
             ) {
                 Row(
                     modifier = Modifier
@@ -250,64 +435,227 @@ fun ChatScreen(
             }
         }
 
-        // Composer bar
-        ChatComposerBar(
+        GeminiChatComposer(
             text = uiState.inputText,
+            attachedImage = uiState.attachedImage,
             isGenerating = uiState.isGenerating,
             isListening = uiState.voiceState.isListening,
             onTextChanged = onInputChanged,
-            onSendClick = onSendClick,
+            onPickPhotoClick = onPickPhotoClick,
+            onRemovePhotoClick = onRemovePhotoClick,
             onMicClick = onMicClick,
-            onStopMicClick = onStopMicClick
+            onStopMicClick = onStopMicClick,
+            onSendClick = onSendClick,
+            onCancelGeneration = onCancelGeneration,
+            onOpenVoiceLive = onOpenVoiceStudio
         )
     }
 }
 
 @Composable
-private fun ChatTopHeader(
+private fun GeminiTopBar(
+    selectedPreset: AiModelPreset,
+    activeCustomLlm: CustomLlmConfig?,
+    customLlms: List<CustomLlmConfig>,
     autoSpeakEnabled: Boolean,
     hasMessages: Boolean,
+    savedChatCount: Int,
+    onOpenDrawer: () -> Unit,
+    onSelectModelPreset: (AiModelPreset) -> Unit,
+    onSelectCustomLlm: (CustomLlmConfig) -> Unit,
+    onOpenLlmStudio: () -> Unit,
     onToggleAutoSpeak: () -> Unit,
-    onNewChatClick: () -> Unit,
-    onOpenVoiceStudio: () -> Unit
+    onNewChatClick: () -> Unit
 ) {
+    var showModelMenu by remember { mutableStateOf(false) }
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        IconButton(
+            onClick = onOpenDrawer,
+            modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .testTag("open_history_drawer_button")
         ) {
-            Image(
-                painter = painterResource(id = R.drawable.img_assistant_avatar_1796664524867),
-                contentDescription = stringResource(R.string.chat_avatar_cd),
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .size(42.dp)
-                    .clip(CircleShape)
+            Icon(
+                imageVector = Icons.Filled.Menu,
+                contentDescription = stringResource(R.string.chat_open_history_cd),
+                tint = MaterialTheme.colorScheme.onBackground
             )
-            Column {
-                Text(
-                    text = stringResource(R.string.chat_title),
-                    style = MaterialTheme.typography.titleLarge,
-                    color = MaterialTheme.colorScheme.onBackground
-                )
-                Text(
-                    text = stringResource(R.string.chat_subtitle),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+        }
+
+        Box {
+            Surface(
+                onClick = { showModelMenu = true },
+                shape = RoundedCornerShape(22.dp),
+                color = if (activeCustomLlm != null) {
+                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerLowest
+                },
+                border = BorderStroke(
+                    1.dp,
+                    if (activeCustomLlm != null) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                    else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f)
+                ),
+                modifier = Modifier.testTag("model_selector_pill")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (activeCustomLlm != null) {
+                        Icon(
+                            imageVector = Icons.Filled.Psychology,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    } else {
+                        Image(
+                            painter = painterResource(id = R.drawable.img_light_avatar_1796706534131),
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(20.dp)
+                                .clip(CircleShape)
+                        )
+                    }
+                    Text(
+                        text = activeCustomLlm?.name ?: selectedPreset.label,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 165.dp)
+                    )
+                    Icon(
+                        imageVector = Icons.Filled.KeyboardArrowDown,
+                        contentDescription = stringResource(R.string.chat_select_model_cd),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+
+            DropdownMenu(
+                expanded = showModelMenu,
+                onDismissRequest = { showModelMenu = false }
+            ) {
+                AiModelPreset.entries.forEach { preset ->
+                    val isSelected = activeCustomLlm == null && preset == selectedPreset
+                    DropdownMenuItem(
+                        text = {
+                            Column {
+                                Text(
+                                    text = preset.label,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (isSelected) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = preset.subtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        },
+                        trailingIcon = {
+                            if (isSelected) {
+                                Icon(
+                                    imageVector = Icons.Filled.Check,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        },
+                        onClick = {
+                            showModelMenu = false
+                            onSelectModelPreset(preset)
+                        },
+                        modifier = Modifier.testTag("model_preset_${preset.id}")
+                    )
+                }
+
+                if (customLlms.isNotEmpty()) {
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                    customLlms.forEach { llm ->
+                        val isSelected = activeCustomLlm?.id == llm.id
+                        DropdownMenuItem(
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Filled.Psychology,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
+                            text = {
+                                Column {
+                                    Text(
+                                        text = llm.name,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = if (isSelected) MaterialTheme.colorScheme.primary
+                                        else MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = llm.resolvedOutputStyle().label,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            },
+                            trailingIcon = {
+                                if (isSelected) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Check,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            },
+                            onClick = {
+                                showModelMenu = false
+                                onSelectCustomLlm(llm)
+                            }
+                        )
+                    }
+                }
+
+                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                DropdownMenuItem(
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Filled.Add,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    },
+                    text = {
+                        Text(
+                            text = stringResource(R.string.chat_quick_create_llm),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    },
+                    onClick = {
+                        showModelMenu = false
+                        onOpenLlmStudio()
+                    },
+                    modifier = Modifier.testTag("menu_create_new_llm")
                 )
             }
         }
 
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(
                 onClick = onToggleAutoSpeak,
                 modifier = Modifier
@@ -330,7 +678,7 @@ private fun ChatTopHeader(
                     }
                 )
             }
-            if (hasMessages) {
+            if (hasMessages || savedChatCount > 0) {
                 IconButton(
                     onClick = onNewChatClick,
                     modifier = Modifier
@@ -343,19 +691,62 @@ private fun ChatTopHeader(
                         tint = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-            } else {
-                FilledTonalIconButton(
-                    onClick = onOpenVoiceStudio,
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .testTag("header_voice_mode_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.GraphicEq,
-                        contentDescription = stringResource(R.string.nav_voice),
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ActiveCustomLlmStrip(
+    llm: CustomLlmConfig,
+    onManageClick: () -> Unit,
+    onClearClick: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.25f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Psychology,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.secondary,
+                modifier = Modifier.size(18.dp)
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Custom LLM • ${llm.resolvedOutputStyle().label}${if (llm.hasKnowledgeData()) " • Knowledge active" else ""}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            TextButton(onClick = onManageClick) {
+                Text("Studio")
+            }
+            IconButton(
+                onClick = onClearClick,
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("clear_custom_llm_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Close,
+                    contentDescription = "Switch back to default Voxa",
+                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier.size(18.dp)
+                )
             }
         }
     }
@@ -367,7 +758,7 @@ private fun ModeSelectorRow(
     onSelectMode: (AssistantMode) -> Unit
 ) {
     LazyRow(
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
@@ -386,10 +777,11 @@ private fun ModeSelectorRow(
                     Icon(
                         imageVector = modeIcon(mode),
                         contentDescription = null,
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(17.dp)
                     )
                 },
                 colors = FilterChipDefaults.filterChipColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
                     selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
                     selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
                     selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimaryContainer
@@ -401,113 +793,135 @@ private fun ModeSelectorRow(
 }
 
 @Composable
-private fun WelcomeEmptyState(
+private fun GeminiWelcomeCanvas(
+    preferredName: String,
+    profileCompletion: Int,
+    memoryCount: Int,
     mode: AssistantMode,
+    activeCustomLlm: CustomLlmConfig?,
+    onPickPhoto: () -> Unit,
     onStarterClick: (String) -> Unit,
-    onOpenVoiceStudio: () -> Unit
+    onOpenVoiceStudio: () -> Unit,
+    onOpenProfileTab: () -> Unit,
+    onOpenLlmStudio: () -> Unit
 ) {
+    val greetingBrush = Brush.linearGradient(
+        colors = listOf(
+            MaterialTheme.colorScheme.primary,
+            MaterialTheme.colorScheme.secondary,
+            MaterialTheme.colorScheme.tertiary
+        )
+    )
+
+    val prompts = remember(activeCustomLlm, mode) {
+        if (activeCustomLlm != null && activeCustomLlm.starterPrompts.isNotEmpty()) {
+            activeCustomLlm.starterPrompts
+        } else if (activeCustomLlm != null) {
+            listOf(
+                "Give me a structured data table overview of your specialty",
+                "What facts are stored in your custom knowledge data?",
+                "Walk me through your top 5 recommendations step-by-step"
+            )
+        } else {
+            mode.starterPrompts
+        }
+    }
+
     LazyColumn(
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 18.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
         modifier = Modifier.fillMaxSize()
     ) {
         item {
-            Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+            Column(
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.padding(top = 8.dp, bottom = 6.dp)
+            ) {
+                Text(
+                    text = activeCustomLlm?.name ?: "Hello, $preferredName",
+                    style = MaterialTheme.typography.headlineLarge.merge(
+                        TextStyle(brush = greetingBrush)
+                    )
+                )
+                Text(
+                    text = activeCustomLlm?.tagline?.ifBlank { null }
+                        ?: stringResource(R.string.chat_gemini_prompt_subhead),
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        // Quick capability pills (Create New LLM, Photo analysis, Voice Live, Personal Profile)
+        item {
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(
-                            Brush.linearGradient(
-                                colors = listOf(
-                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
-                                    MaterialTheme.colorScheme.surfaceContainerLow,
-                                    MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.35f)
-                                )
-                            )
-                        )
-                        .padding(20.dp)
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(
-                                imageVector = modeIcon(mode),
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Text(
-                                text = "${mode.label.uppercase()} MODE",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                        Text(
-                            text = stringResource(R.string.chat_welcome_headline),
-                            style = MaterialTheme.typography.headlineSmall,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = mode.tagline,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Surface(
-                            onClick = onOpenVoiceStudio,
-                            shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("welcome_start_voice_button")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.GraphicEq,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onPrimary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Text(
-                                    text = "Try Hands-Free Voice Studio",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = MaterialTheme.colorScheme.onPrimary
-                                )
-                            }
-                        }
-                    }
+                item {
+                    QuickActionPill(
+                        icon = Icons.Filled.Psychology,
+                        label = stringResource(R.string.chat_quick_create_llm),
+                        accentTint = MaterialTheme.colorScheme.primary,
+                        onClick = onOpenLlmStudio,
+                        tag = "welcome_create_llm_pill"
+                    )
+                }
+                item {
+                    QuickActionPill(
+                        icon = Icons.Outlined.AddPhotoAlternate,
+                        label = stringResource(R.string.chat_quick_analyze_photo),
+                        accentTint = MaterialTheme.colorScheme.secondary,
+                        onClick = onPickPhoto,
+                        tag = "welcome_photo_pill"
+                    )
+                }
+                item {
+                    QuickActionPill(
+                        icon = Icons.Filled.GraphicEq,
+                        label = stringResource(R.string.chat_quick_voice_live),
+                        accentTint = MaterialTheme.colorScheme.tertiary,
+                        onClick = onOpenVoiceStudio,
+                        tag = "welcome_start_voice_button"
+                    )
+                }
+                item {
+                    QuickActionPill(
+                        icon = Icons.Filled.Person,
+                        label = if (profileCompletion > 0 || memoryCount > 0) {
+                            "My Details ($memoryCount)"
+                        } else {
+                            "Add My Details"
+                        },
+                        accentTint = MaterialTheme.colorScheme.primary,
+                        onClick = onOpenProfileTab,
+                        tag = "welcome_open_profile_button"
+                    )
                 }
             }
         }
 
         item {
             Text(
-                text = "TRY ASKING",
+                text = if (activeCustomLlm != null) {
+                    "ASK ${activeCustomLlm.name.uppercase()}"
+                } else {
+                    "SUGGESTED FOR ${mode.label.uppercase()}"
+                },
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 6.dp, start = 4.dp)
+                modifier = Modifier.padding(top = 6.dp, start = 2.dp)
             )
         }
 
-        items(mode.starterPrompts) { prompt ->
+        items(prompts) { prompt ->
             Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.surfaceContainer,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
+                    .clip(RoundedCornerShape(18.dp))
                     .clickable { onStarterClick(prompt) }
                     .testTag("starter_prompt_card")
             ) {
@@ -519,9 +933,9 @@ private fun WelcomeEmptyState(
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Filled.AutoAwesome,
+                        imageVector = if (activeCustomLlm != null) Icons.Filled.Psychology else modeIcon(mode),
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.secondary,
+                        tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(18.dp)
                     )
                     Text(
@@ -537,47 +951,116 @@ private fun WelcomeEmptyState(
 }
 
 @Composable
-private fun ChatMessageBubble(
+private fun QuickActionPill(
+    icon: ImageVector,
+    label: String,
+    accentTint: androidx.compose.ui.graphics.Color,
+    onClick: () -> Unit,
+    tag: String
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(22.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f)),
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .testTag(tag)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = accentTint,
+                modifier = Modifier.size(18.dp)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+        }
+    }
+}
+
+@Composable
+private fun GeminiMessageRow(
     message: ChatMessage,
+    assistantDisplayName: String,
     isSpeaking: Boolean,
+    showRegenerate: Boolean,
     onCopy: () -> Unit,
+    onShare: () -> Unit,
+    onRemember: () -> Unit,
+    onRegenerate: () -> Unit,
     onToggleSpeak: () -> Unit
 ) {
     val isUser = message.role == MessageRole.USER
 
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalAlignment = if (isUser) Alignment.End else Alignment.Start
-    ) {
-        if (isUser) {
+    if (isUser) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            message.attachedImage?.let { bmp ->
+                val imgBitmap = remember(bmp) { bmp.asImageBitmap() }
+                Image(
+                    bitmap = imgBitmap,
+                    contentDescription = stringResource(R.string.chat_attached_photo_cd),
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(160.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                )
+            }
             Surface(
                 shape = RoundedCornerShape(
-                    topStart = 20.dp,
+                    topStart = 22.dp,
                     topEnd = 6.dp,
-                    bottomStart = 20.dp,
-                    bottomEnd = 20.dp
+                    bottomStart = 22.dp,
+                    bottomEnd = 22.dp
                 ),
                 color = MaterialTheme.colorScheme.primaryContainer,
                 modifier = Modifier.widthIn(max = 310.dp)
             ) {
                 Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-                    if (message.isVoiceOrigin) {
+                    if (message.isVoiceOrigin || (message.hasImageAttachment && message.attachedImage == null)) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                             modifier = Modifier.padding(bottom = 4.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.Mic,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f),
-                                modifier = Modifier.size(12.dp)
-                            )
-                            Text(
-                                text = "VOICE",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f)
-                            )
+                            if (message.isVoiceOrigin) {
+                                Icon(
+                                    imageVector = Icons.Filled.Mic,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Text(
+                                    text = "VOICE",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            if (message.hasImageAttachment && message.attachedImage == null) {
+                                Icon(
+                                    imageVector = Icons.Outlined.AddPhotoAlternate,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.secondary,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Text(
+                                    text = "PHOTO",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.secondary
+                                )
+                            }
                         }
                     }
                     Text(
@@ -587,200 +1070,136 @@ private fun ChatMessageBubble(
                     )
                 }
             }
-        } else {
-            Surface(
-                shape = RoundedCornerShape(
-                    topStart = 6.dp,
-                    topEnd = 20.dp,
-                    bottomStart = 20.dp,
-                    bottomEnd = 20.dp
-                ),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
-                modifier = Modifier.fillMaxWidth()
+        }
+    } else {
+        // Spacious Google Gemini-style full-width AI response
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.padding(bottom = 8.dp)
-                    ) {
-                        Image(
-                            painter = painterResource(id = R.drawable.img_assistant_avatar_1796664524867),
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .size(22.dp)
-                                .clip(CircleShape)
-                        )
-                        Text(
-                            text = "Voxa",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        if (message.isStreaming) {
-                            Spacer(Modifier.width(4.dp))
-                            CircularProgressIndicator(
-                                strokeWidth = 2.dp,
-                                modifier = Modifier.size(14.dp)
-                            )
-                        }
-                    }
-
-                    if (message.content.isBlank() && message.isStreaming) {
-                        Text(
-                            text = stringResource(R.string.chat_thinking),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    } else {
-                        MarkdownMessageText(
-                            markdown = message.content,
-                            textColor = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-
-                    if (!message.isStreaming && message.content.isNotBlank()) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 8.dp),
-                            horizontalArrangement = Arrangement.End,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            IconButton(
-                                onClick = onToggleSpeak,
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .testTag("speak_message_button")
-                            ) {
-                                Icon(
-                                    imageVector = if (isSpeaking) Icons.Filled.Stop else Icons.Outlined.RecordVoiceOver,
-                                    contentDescription = stringResource(
-                                        if (isSpeaking) R.string.chat_stop_speaking else R.string.chat_speak
-                                    ),
-                                    tint = if (isSpeaking) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                            IconButton(
-                                onClick = onCopy,
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .testTag("copy_message_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.ContentCopy,
-                                    contentDescription = stringResource(R.string.chat_copy),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(19.dp)
-                                )
-                            }
-                        }
-                    }
+                Image(
+                    painter = painterResource(id = R.drawable.img_light_avatar_1796706534131),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(24.dp)
+                        .clip(CircleShape)
+                )
+                Text(
+                    text = assistantDisplayName,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                if (message.isStreaming) {
+                    Spacer(Modifier.width(4.dp))
+                    CircularProgressIndicator(
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(14.dp)
+                    )
                 }
             }
-        }
-    }
-}
 
-@Composable
-private fun ChatComposerBar(
-    text: String,
-    isGenerating: Boolean,
-    isListening: Boolean,
-    onTextChanged: (String) -> Unit,
-    onSendClick: () -> Unit,
-    onMicClick: () -> Unit,
-    onStopMicClick: () -> Unit
-) {
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        tonalElevation = 2.dp,
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            FilledTonalIconButton(
-                onClick = if (isListening) onStopMicClick else onMicClick,
-                enabled = !isGenerating,
-                colors = IconButtonDefaults.filledTonalIconButtonColors(
-                    containerColor = if (isListening) {
-                        MaterialTheme.colorScheme.errorContainer
-                    } else {
-                        MaterialTheme.colorScheme.secondaryContainer
-                    },
-                    contentColor = if (isListening) {
-                        MaterialTheme.colorScheme.onErrorContainer
-                    } else {
-                        MaterialTheme.colorScheme.onSecondaryContainer
-                    }
-                ),
-                modifier = Modifier
-                    .size(48.dp)
-                    .testTag("chat_mic_button")
-            ) {
-                Icon(
-                    imageVector = if (isListening) Icons.Filled.Stop else Icons.Filled.Mic,
-                    contentDescription = stringResource(
-                        if (isListening) R.string.chat_stop_mic_cd else R.string.chat_mic_cd
-                    )
+            if (message.content.isBlank() && message.isStreaming) {
+                Text(
+                    text = stringResource(R.string.chat_thinking),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 32.dp)
+                )
+            } else {
+                MarkdownMessageText(
+                    markdown = message.content,
+                    textColor = MaterialTheme.colorScheme.onSurface,
+                    onCodeCopied = onCopy,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 4.dp)
                 )
             }
 
-            OutlinedTextField(
-                value = text,
-                onValueChange = onTextChanged,
-                placeholder = {
-                    Text(
-                        text = stringResource(R.string.chat_input_placeholder),
-                        style = MaterialTheme.typography.bodyMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                },
-                shape = RoundedCornerShape(24.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = MaterialTheme.colorScheme.surface,
-                    unfocusedContainerColor = MaterialTheme.colorScheme.surface,
-                    focusedBorderColor = MaterialTheme.colorScheme.primary,
-                    unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
-                ),
-                maxLines = 4,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                keyboardActions = KeyboardActions(onSend = { onSendClick() }),
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("chat_input_field")
-            )
-
-            FilledIconButton(
-                onClick = onSendClick,
-                enabled = text.isNotBlank() && !isGenerating,
-                modifier = Modifier
-                    .size(48.dp)
-                    .testTag("chat_send_button")
-            ) {
-                if (isGenerating) {
-                    CircularProgressIndicator(
-                        strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.onPrimary,
-                        modifier = Modifier.size(20.dp)
-                    )
-                } else {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.Send,
-                        contentDescription = stringResource(R.string.chat_send_cd)
-                    )
+            if (!message.isStreaming && message.content.isNotBlank()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.Start,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(
+                        onClick = onToggleSpeak,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("speak_message_button")
+                    ) {
+                        Icon(
+                            imageVector = if (isSpeaking) Icons.Filled.Stop else Icons.Outlined.RecordVoiceOver,
+                            contentDescription = stringResource(
+                                if (isSpeaking) R.string.chat_stop_speaking else R.string.chat_speak
+                            ),
+                            tint = if (isSpeaking) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                    if (showRegenerate) {
+                        IconButton(
+                            onClick = onRegenerate,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("regenerate_message_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Refresh,
+                                contentDescription = stringResource(R.string.chat_regenerate),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = onCopy,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("copy_message_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.ContentCopy,
+                            contentDescription = stringResource(R.string.chat_copy),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = onShare,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("share_message_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Share,
+                            contentDescription = stringResource(R.string.chat_share),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = onRemember,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("remember_message_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.BookmarkAdd,
+                            contentDescription = stringResource(R.string.chat_remember),
+                            tint = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
                 }
             }
         }
@@ -790,6 +1209,8 @@ private fun ChatComposerBar(
 private fun modeIcon(mode: AssistantMode): ImageVector = when (mode) {
     AssistantMode.PERSONAL -> Icons.Filled.AutoAwesome
     AssistantMode.TECH_MENTOR -> Icons.Filled.Code
-    AssistantMode.PLANNER -> Icons.Filled.EventNote
+    AssistantMode.CAREER_STUDY -> Icons.Filled.School
+    AssistantMode.PLANNER -> Icons.Filled.CalendarMonth
     AssistantMode.WRITER -> Icons.Filled.EditNote
+    AssistantMode.WELLNESS -> Icons.Filled.SelfImprovement
 }

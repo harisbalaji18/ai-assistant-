@@ -1,0 +1,250 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default deny all paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Hardened Global Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidCommunicationStyle(style) {
+      return style in ['BALANCED', 'CONCISE', 'DETAILED', 'FRIENDLY', 'DIRECT'];
+    }
+
+    function isValidMemoryCategory(category) {
+      return category in ['PERSONAL', 'WORK', 'GOALS', 'ROUTINE', 'PREFERENCES', 'CONTACTS'];
+    }
+
+    function isValidMessageRole(role) {
+      return role in ['USER', 'ASSISTANT'];
+    }
+
+    function isValidModelPreset(preset) {
+      return preset in ['fast', 'balanced', 'deep_think'];
+    }
+
+    function isValidOutputStyle(style) {
+      return style in ['BALANCED', 'DATA_TABLES', 'STEP_BY_STEP', 'CONCISE_FACTS'];
+    }
+
+    // --- Validation Blueprints ---
+    function isValidUserProfile(data) {
+      return data.userId is string &&
+        data.userId == request.auth.uid &&
+        data.fullName is string && data.fullName.size() <= 100 &&
+        (!('nickname' in data) || data.nickname == null || (data.nickname is string && data.nickname.size() <= 50)) &&
+        (!('roleTitle' in data) || data.roleTitle == null || (data.roleTitle is string && data.roleTitle.size() <= 120)) &&
+        (!('location' in data) || data.location == null || (data.location is string && data.location.size() <= 100)) &&
+        (!('languages' in data) || data.languages == null || (data.languages is string && data.languages.size() <= 120)) &&
+        (!('skills' in data) || data.skills == null || (data.skills is string && data.skills.size() <= 500)) &&
+        (!('learningGoals' in data) || data.learningGoals == null || (data.learningGoals is string && data.learningGoals.size() <= 500)) &&
+        (!('dailyRoutine' in data) || data.dailyRoutine == null || (data.dailyRoutine is string && data.dailyRoutine.size() <= 500)) &&
+        (!('interests' in data) || data.interests == null || (data.interests is string && data.interests.size() <= 400)) &&
+        (!('communicationStyle' in data) || data.communicationStyle == null || (data.communicationStyle is string && isValidCommunicationStyle(data.communicationStyle))) &&
+        (!('bioNotes' in data) || data.bioNotes == null || (data.bioNotes is string && data.bioNotes.size() <= 1000)) &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidPersonalMemory(data) {
+      return data.userId is string &&
+        data.userId == request.auth.uid &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+        data.detail is string && data.detail.size() >= 1 && data.detail.size() <= 800 &&
+        data.category is string && isValidMemoryCategory(data.category) &&
+        data.pinned is bool &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidConversation(data) {
+      return data.userId is string &&
+        data.userId == request.auth.uid &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+        data.lastMessagePreview is string && data.lastMessagePreview.size() <= 240 &&
+        data.modeId is string && data.modeId.size() >= 1 && data.modeId.size() <= 40 &&
+        data.messageCount is int && data.messageCount >= 0 && data.messageCount <= 5000 &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidStoredMessage(data) {
+      return data.userId is string &&
+        data.userId == request.auth.uid &&
+        data.role is string && isValidMessageRole(data.role) &&
+        data.content is string && data.content.size() >= 1 && data.content.size() <= 20000 &&
+        data.modeId is string && data.modeId.size() >= 1 && data.modeId.size() <= 40 &&
+        data.isVoiceOrigin is bool &&
+        data.hasImageAttachment is bool &&
+        data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidCustomLlm(data) {
+      return data.userId is string &&
+        data.userId == request.auth.uid &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.tagline is string && data.tagline.size() <= 160 &&
+        data.systemInstructions is string && data.systemInstructions.size() >= 1 && data.systemInstructions.size() <= 4000 &&
+        data.knowledgeData is string && data.knowledgeData.size() <= 12000 &&
+        data.modelPresetId is string && isValidModelPreset(data.modelPresetId) &&
+        data.outputStyle is string && isValidOutputStyle(data.outputStyle) &&
+        data.temperature is number && data.temperature >= 0.0 && data.temperature <= 1.0 &&
+        data.starterPrompts is list && data.starterPrompts.size() <= 6 &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    // --- Collection: /users/{userId} ---
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+        isValidId(userId) &&
+        incoming().keys().hasAll(['userId', 'fullName', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly([
+          'userId', 'fullName', 'nickname', 'roleTitle', 'location', 'languages',
+          'skills', 'learningGoals', 'dailyRoutine', 'interests',
+          'communicationStyle', 'bioNotes', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidUserProfile(incoming());
+
+      allow update: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming()) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'fullName', 'nickname', 'roleTitle', 'location', 'languages',
+          'skills', 'learningGoals', 'dailyRoutine', 'interests',
+          'communicationStyle', 'bioNotes', 'updatedAt'
+        ]);
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      // --- Subcollection: /users/{userId}/memories/{memoryId} ---
+      match /memories/{memoryId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(memoryId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(memoryId) &&
+          incoming().keys().hasAll(['userId', 'title', 'detail', 'category', 'pinned', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'title', 'detail', 'category', 'pinned', 'createdAt', 'updatedAt']) &&
+          isValidPersonalMemory(incoming());
+
+        allow update: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(memoryId) &&
+          isValidPersonalMemory(incoming()) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'detail', 'category', 'pinned', 'updatedAt'
+          ]);
+
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(memoryId);
+      }
+
+      // --- Subcollection: /users/{userId}/conversations/{conversationId} ---
+      match /conversations/{conversationId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(conversationId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(conversationId) &&
+          incoming().keys().hasAll(['userId', 'title', 'lastMessagePreview', 'modeId', 'messageCount', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'title', 'lastMessagePreview', 'modeId', 'messageCount', 'createdAt', 'updatedAt']) &&
+          isValidConversation(incoming());
+
+        allow update: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(conversationId) &&
+          isValidConversation(incoming()) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'lastMessagePreview', 'modeId', 'messageCount', 'updatedAt'
+          ]);
+
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(conversationId);
+
+        // --- Subcollection: /users/{userId}/conversations/{conversationId}/messages/{messageId} ---
+        match /messages/{messageId} {
+          allow get: if isOwner(userId) && isValidId(userId) && isValidId(conversationId) && isValidId(messageId);
+          allow list: if isOwner(userId) && isValidId(conversationId);
+
+          allow create: if isOwner(userId) &&
+            isValidId(userId) &&
+            isValidId(conversationId) &&
+            isValidId(messageId) &&
+            incoming().keys().hasAll(['userId', 'role', 'content', 'modeId', 'isVoiceOrigin', 'hasImageAttachment', 'createdAt']) &&
+            incoming().keys().hasOnly(['userId', 'role', 'content', 'modeId', 'isVoiceOrigin', 'hasImageAttachment', 'createdAt']) &&
+            isValidStoredMessage(incoming());
+
+          allow update: if false;
+
+          allow delete: if isOwner(userId) && isValidId(userId) && isValidId(conversationId) && isValidId(messageId);
+        }
+      }
+
+      // --- Subcollection: /users/{userId}/custom_llms/{llmId} ---
+      match /custom_llms/{llmId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(llmId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(llmId) &&
+          incoming().keys().hasAll([
+            'userId', 'name', 'tagline', 'systemInstructions', 'knowledgeData',
+            'modelPresetId', 'outputStyle', 'temperature', 'starterPrompts',
+            'createdAt', 'updatedAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'userId', 'name', 'tagline', 'systemInstructions', 'knowledgeData',
+            'modelPresetId', 'outputStyle', 'temperature', 'starterPrompts',
+            'createdAt', 'updatedAt'
+          ]) &&
+          isValidCustomLlm(incoming());
+
+        allow update: if isOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(llmId) &&
+          isValidCustomLlm(incoming()) &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'tagline', 'systemInstructions', 'knowledgeData',
+            'modelPresetId', 'outputStyle', 'temperature', 'starterPrompts', 'updatedAt'
+          ]);
+
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(llmId);
+      }
+    }
+  }
+}

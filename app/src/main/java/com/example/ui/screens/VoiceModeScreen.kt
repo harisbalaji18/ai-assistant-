@@ -5,44 +5,76 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.outlined.RecordVoiceOver
 import androidx.compose.material.icons.outlined.Speed
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LargeFloatingActionButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.model.VoiceEnginePhase
 import com.example.ui.components.VoiceOrbVisualizer
 import com.example.viewmodel.VoxaUiState
+
+private val QUICK_VOICE_PROMPTS = listOf(
+    "What do you know about me?",
+    "Brief my day based on my routine",
+    "Give me a 1-minute AI tech tip",
+    "Motivate me for my current goals"
+)
 
 @Composable
 fun VoiceModeScreen(
@@ -51,13 +83,19 @@ fun VoiceModeScreen(
     onRequestAudioPermission: () -> Unit,
     onStartListening: () -> Unit,
     onStopListening: () -> Unit,
+    onCancelGeneration: () -> Unit,
     onStopSpeaking: () -> Unit,
+    onSendVoicePrompt: (String) -> Unit,
+    onReplayLastReply: () -> Unit,
+    onRetryFailedPrompt: () -> Unit,
     onUpdateSpeechRate: (Float) -> Unit,
     onOpenChatTab: () -> Unit,
     onDismissError: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val phase = uiState.voicePhase
+    var typedVoicePrompt by rememberSaveable { mutableStateOf("") }
+
     val statusText = when (phase) {
         VoiceEnginePhase.IDLE -> stringResource(R.string.voice_state_idle)
         VoiceEnginePhase.LISTENING -> stringResource(R.string.voice_state_listening)
@@ -68,11 +106,13 @@ fun VoiceModeScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
+            .imePadding()
             .background(
                 Brush.verticalGradient(
                     colors = listOf(
+                        MaterialTheme.colorScheme.surfaceContainerLowest,
                         MaterialTheme.colorScheme.background,
-                        MaterialTheme.colorScheme.surfaceContainerLow
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.22f)
                     )
                 )
             ),
@@ -85,25 +125,40 @@ fun VoiceModeScreen(
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 14.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.SpaceBetween
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Header
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.fillMaxWidth()
-            ) {
+            // Top back bar & Header
+            Box(modifier = Modifier.fillMaxWidth()) {
+                IconButton(
+                    onClick = onOpenChatTab,
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .minimumInteractiveComponentSize()
+                        .testTag("voice_back_to_chat_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = stringResource(R.string.voice_go_to_chat),
+                        tint = MaterialTheme.colorScheme.onBackground
+                    )
+                }
                 Surface(
                     shape = RoundedCornerShape(50),
-                    color = MaterialTheme.colorScheme.secondaryContainer
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    modifier = Modifier.align(Alignment.Center)
                 ) {
                     Text(
                         text = "${uiState.selectedMode.label.uppercase()} VOICE",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
                     )
                 }
-                Spacer(Modifier.height(8.dp))
+            }
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier.fillMaxWidth()
+            ) {
                 Text(
                     text = stringResource(R.string.voice_title),
                     style = MaterialTheme.typography.headlineMedium,
@@ -113,6 +168,7 @@ fun VoiceModeScreen(
                     text = statusText,
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
                     modifier = Modifier.padding(top = 4.dp)
                 )
             }
@@ -122,11 +178,73 @@ fun VoiceModeScreen(
                 phase = phase,
                 rmsNormalized = uiState.voiceState.rmsNormalized,
                 modifier = Modifier
-                    .padding(vertical = 12.dp)
-                    .size(230.dp)
+                    .padding(vertical = 4.dp)
+                    .size(210.dp)
             )
 
-            // Live captions card
+            // Primary voice action button
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                LargeFloatingActionButton(
+                    onClick = {
+                        when (phase) {
+                            VoiceEnginePhase.LISTENING -> onStopListening()
+                            VoiceEnginePhase.THINKING -> onCancelGeneration()
+                            VoiceEnginePhase.SPEAKING -> onStopSpeaking()
+                            VoiceEnginePhase.IDLE -> {
+                                if (hasAudioPermission) onStartListening() else onRequestAudioPermission()
+                            }
+                        }
+                    },
+                    shape = CircleShape,
+                    containerColor = when (phase) {
+                        VoiceEnginePhase.LISTENING -> MaterialTheme.colorScheme.error
+                        VoiceEnginePhase.THINKING -> MaterialTheme.colorScheme.tertiary
+                        VoiceEnginePhase.SPEAKING -> MaterialTheme.colorScheme.secondary
+                        VoiceEnginePhase.IDLE -> MaterialTheme.colorScheme.primary
+                    },
+                    contentColor = when (phase) {
+                        VoiceEnginePhase.LISTENING -> MaterialTheme.colorScheme.onError
+                        VoiceEnginePhase.THINKING -> MaterialTheme.colorScheme.onTertiary
+                        VoiceEnginePhase.SPEAKING -> MaterialTheme.colorScheme.onSecondary
+                        VoiceEnginePhase.IDLE -> MaterialTheme.colorScheme.onPrimary
+                    },
+                    modifier = Modifier
+                        .size(82.dp)
+                        .testTag("voice_primary_action_button")
+                ) {
+                    Icon(
+                        imageVector = when (phase) {
+                            VoiceEnginePhase.LISTENING,
+                            VoiceEnginePhase.THINKING,
+                            VoiceEnginePhase.SPEAKING -> Icons.Filled.Stop
+                            VoiceEnginePhase.IDLE -> Icons.Filled.Mic
+                        },
+                        contentDescription = when (phase) {
+                            VoiceEnginePhase.LISTENING -> stringResource(R.string.voice_tap_to_stop)
+                            VoiceEnginePhase.THINKING -> stringResource(R.string.voice_tap_to_cancel)
+                            VoiceEnginePhase.SPEAKING -> stringResource(R.string.voice_tap_to_interrupt)
+                            VoiceEnginePhase.IDLE -> stringResource(R.string.voice_tap_to_speak)
+                        },
+                        modifier = Modifier.size(34.dp)
+                    )
+                }
+
+                Text(
+                    text = when (phase) {
+                        VoiceEnginePhase.LISTENING -> stringResource(R.string.voice_tap_to_stop)
+                        VoiceEnginePhase.THINKING -> stringResource(R.string.voice_tap_to_cancel)
+                        VoiceEnginePhase.SPEAKING -> stringResource(R.string.voice_tap_to_interrupt)
+                        VoiceEnginePhase.IDLE -> stringResource(R.string.voice_tap_to_speak)
+                    },
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            // Permission / Availability / Error cards
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -134,13 +252,14 @@ fun VoiceModeScreen(
                 if (!hasAudioPermission) {
                     Surface(
                         shape = RoundedCornerShape(20.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer,
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
-                            modifier = Modifier.padding(18.dp),
+                            modifier = Modifier.padding(16.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Text(
                                 text = stringResource(R.string.voice_permission_needed),
@@ -161,18 +280,19 @@ fun VoiceModeScreen(
                 } else if (!uiState.voiceState.isSpeechAvailable) {
                     Surface(
                         shape = RoundedCornerShape(20.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
-                            modifier = Modifier.padding(18.dp),
+                            modifier = Modifier.padding(16.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Text(
                                 text = stringResource(R.string.voice_recognizer_unavailable),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center
                             )
                             FilledTonalButton(
@@ -189,31 +309,53 @@ fun VoiceModeScreen(
 
                 uiState.errorMessage?.let { error ->
                     Surface(
-                        onClick = onDismissError,
                         shape = RoundedCornerShape(16.dp),
                         color = MaterialTheme.colorScheme.errorContainer,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text(
-                            text = error,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onErrorContainer,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.padding(12.dp)
-                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = error,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (uiState.lastFailedPrompt != null) {
+                                TextButton(onClick = onRetryFailedPrompt) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Refresh,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(stringResource(R.string.chat_retry))
+                                }
+                            } else {
+                                TextButton(onClick = onDismissError) {
+                                    Text("OK")
+                                }
+                            }
+                        }
                     }
                 }
 
+                // Live transcript & spoken answer card
                 val activeUserText = uiState.voiceState.partialTranscript.ifBlank {
                     uiState.lastVoiceTranscript
                 }
                 if (activeUserText.isNotBlank() || uiState.lastVoiceReply.isNotBlank()) {
                     Surface(
                         shape = RoundedCornerShape(20.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        color = MaterialTheme.colorScheme.surfaceContainerLowest,
                         border = BorderStroke(
                             1.dp,
-                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f)
                         ),
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -236,12 +378,37 @@ fun VoiceModeScreen(
                                 }
                             }
                             if (uiState.lastVoiceReply.isNotBlank()) {
-                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text(
-                                        text = stringResource(R.string.voice_voxa_said).uppercase(),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.voice_voxa_said).uppercase(),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                        if (!uiState.isGenerating) {
+                                            IconButton(
+                                                onClick = onReplayLastReply,
+                                                modifier = Modifier
+                                                    .minimumInteractiveComponentSize()
+                                                    .testTag("voice_replay_button")
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (phase == VoiceEnginePhase.SPEAKING) {
+                                                        Icons.Filled.Stop
+                                                    } else {
+                                                        Icons.Outlined.RecordVoiceOver
+                                                    },
+                                                    contentDescription = stringResource(R.string.voice_replay),
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(20.dp)
+                                                )
+                                            }
+                                        }
+                                    }
                                     Text(
                                         text = uiState.lastVoiceReply,
                                         style = MaterialTheme.typography.bodyLarge,
@@ -253,9 +420,112 @@ fun VoiceModeScreen(
                     }
                 }
 
-                // Speech speed controls
+                // Quick tap-to-ask voice prompts (works even when device mic is unavailable)
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = stringResource(R.string.voice_quick_prompts),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 4.dp)
+                    )
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(QUICK_VOICE_PROMPTS) { prompt ->
+                            AssistChip(
+                                onClick = { onSendVoicePrompt(prompt) },
+                                enabled = !uiState.isGenerating,
+                                label = {
+                                    Text(
+                                        text = prompt,
+                                        style = MaterialTheme.typography.labelMedium
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Filled.AutoAwesome,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.secondary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                },
+                                colors = AssistChipDefaults.assistChipColors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerLowest
+                                ),
+                                modifier = Modifier.testTag("voice_quick_prompt_chip")
+                            )
+                        }
+                    }
+                }
+
+                // Inline Type-to-Voice bar so spoken Gemini replies always work on any device
                 Row(
                     modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = typedVoicePrompt,
+                        onValueChange = { typedVoicePrompt = it },
+                        placeholder = {
+                            Text(
+                                text = stringResource(R.string.voice_type_placeholder),
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(22.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                            focusedBorderColor = MaterialTheme.colorScheme.primary,
+                            unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
+                        ),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                        keyboardActions = KeyboardActions(
+                            onSend = {
+                                val text = typedVoicePrompt.trim()
+                                if (text.isNotEmpty() && !uiState.isGenerating) {
+                                    typedVoicePrompt = ""
+                                    onSendVoicePrompt(text)
+                                }
+                            }
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("voice_text_input")
+                    )
+                    FilledIconButton(
+                        onClick = {
+                            val text = typedVoicePrompt.trim()
+                            if (text.isNotEmpty() && !uiState.isGenerating) {
+                                typedVoicePrompt = ""
+                                onSendVoicePrompt(text)
+                            }
+                        },
+                        enabled = typedVoicePrompt.isNotBlank() && !uiState.isGenerating,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("voice_text_send_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.Send,
+                            contentDescription = stringResource(R.string.chat_send_cd)
+                        )
+                    }
+                }
+
+                // Speech speed controls
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 2.dp),
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -279,66 +549,7 @@ fun VoiceModeScreen(
                 }
             }
 
-            Spacer(Modifier.height(14.dp))
-
-            // Primary voice action button
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.padding(bottom = 8.dp)
-            ) {
-                LargeFloatingActionButton(
-                    onClick = {
-                        when (phase) {
-                            VoiceEnginePhase.LISTENING -> onStopListening()
-                            VoiceEnginePhase.SPEAKING -> onStopSpeaking()
-                            VoiceEnginePhase.THINKING -> Unit
-                            VoiceEnginePhase.IDLE -> {
-                                if (hasAudioPermission) onStartListening() else onRequestAudioPermission()
-                            }
-                        }
-                    },
-                    shape = CircleShape,
-                    containerColor = when (phase) {
-                        VoiceEnginePhase.LISTENING -> MaterialTheme.colorScheme.error
-                        VoiceEnginePhase.SPEAKING -> MaterialTheme.colorScheme.secondary
-                        else -> MaterialTheme.colorScheme.primary
-                    },
-                    contentColor = when (phase) {
-                        VoiceEnginePhase.LISTENING -> MaterialTheme.colorScheme.onError
-                        VoiceEnginePhase.SPEAKING -> MaterialTheme.colorScheme.onSecondary
-                        else -> MaterialTheme.colorScheme.onPrimary
-                    },
-                    modifier = Modifier
-                        .size(84.dp)
-                        .testTag("voice_primary_action_button")
-                ) {
-                    Icon(
-                        imageVector = when (phase) {
-                            VoiceEnginePhase.LISTENING,
-                            VoiceEnginePhase.SPEAKING -> Icons.Filled.Stop
-                            else -> Icons.Filled.Mic
-                        },
-                        contentDescription = when (phase) {
-                            VoiceEnginePhase.LISTENING -> stringResource(R.string.voice_tap_to_stop)
-                            VoiceEnginePhase.SPEAKING -> stringResource(R.string.voice_tap_to_interrupt)
-                            else -> stringResource(R.string.voice_tap_to_speak)
-                        },
-                        modifier = Modifier.size(36.dp)
-                    )
-                }
-
-                Text(
-                    text = when (phase) {
-                        VoiceEnginePhase.LISTENING -> stringResource(R.string.voice_tap_to_stop)
-                        VoiceEnginePhase.SPEAKING -> stringResource(R.string.voice_tap_to_interrupt)
-                        VoiceEnginePhase.THINKING -> stringResource(R.string.chat_thinking)
-                        VoiceEnginePhase.IDLE -> stringResource(R.string.voice_tap_to_speak)
-                    },
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
+            Spacer(Modifier.height(8.dp))
         }
     }
 }

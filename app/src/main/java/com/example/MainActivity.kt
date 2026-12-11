@@ -2,58 +2,61 @@ package com.example
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.graphics.Color as AndroidColor
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.Forum
-import androidx.compose.material.icons.filled.GraphicEq
-import androidx.compose.material.icons.outlined.AutoAwesome
-import androidx.compose.material.icons.outlined.Forum
-import androidx.compose.material.icons.outlined.GraphicEq
-import androidx.compose.material3.Icon
+import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationRail
-import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.ai.configureAppCheck
+import com.example.auth.attemptAutoSignIn
+import com.example.auth.onGoogleSignInClicked
+import com.example.auth.signOutFromVoxa
+import com.example.data.ChatHistoryRepository
+import com.example.data.CustomLlmRepository
+import com.example.data.PersonalProfileRepository
+import com.example.data.UserPreferencesRepository
 import com.example.model.AppDestination
+import com.example.ui.components.ChatHistoryDrawerSheet
 import com.example.ui.screens.ChatScreen
-import com.example.ui.screens.TechGuideScreen
+import com.example.ui.screens.LlmStudioScreen
+import com.example.ui.screens.ProfileScreen
 import com.example.ui.screens.VoiceModeScreen
 import com.example.ui.theme.VoxaTheme
 import com.example.viewmodel.VoxaViewModel
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -62,7 +65,11 @@ class MainActivity : ComponentActivity() {
         // STEP 1: Configure Firebase App Check with launch intent before any UI or Firebase calls
         configureAppCheck(this, intent)
 
-        enableEdgeToEdge()
+        // Light system bar icons matching our bright light theme
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+        )
 
         setContent {
             VoxaTheme {
@@ -70,45 +77,78 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
                 ) {
-                    VoxaApp()
+                    VoxaChatbotApp()
                 }
             }
         }
     }
 }
 
-private data class NavTab(
-    val destination: AppDestination,
-    val labelRes: Int,
-    val selectedIcon: ImageVector,
-    val unselectedIcon: ImageVector
-)
-
-private val NAV_TABS = listOf(
-    NavTab(
-        destination = AppDestination.CHAT,
-        labelRes = R.string.nav_chat,
-        selectedIcon = Icons.Filled.Forum,
-        unselectedIcon = Icons.Outlined.Forum
-    ),
-    NavTab(
-        destination = AppDestination.VOICE,
-        labelRes = R.string.nav_voice,
-        selectedIcon = Icons.Filled.GraphicEq,
-        unselectedIcon = Icons.Outlined.GraphicEq
-    ),
-    NavTab(
-        destination = AppDestination.GUIDE,
-        labelRes = R.string.nav_guide,
-        selectedIcon = Icons.Filled.AutoAwesome,
-        unselectedIcon = Icons.Outlined.AutoAwesome
-    )
-)
-
 @Composable
-private fun VoxaApp(viewModel: VoxaViewModel = viewModel()) {
-    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+private fun VoxaChatbotApp() {
     val context = LocalContext.current
+    val appContext = context.applicationContext
+    val scope = rememberCoroutineScope()
+    val credentialManager = remember(context) { CredentialManager.create(context) }
+    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+
+    val viewModel: VoxaViewModel = viewModel(
+        factory = viewModelFactory {
+            initializer {
+                VoxaViewModel(
+                    appContext = appContext,
+                    profileRepository = PersonalProfileRepository(appContext),
+                    chatHistoryRepository = ChatHistoryRepository(appContext),
+                    customLlmRepository = CustomLlmRepository(appContext),
+                    preferencesRepository = UserPreferencesRepository(appContext)
+                )
+            }
+        }
+    )
+
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    var isSigningIn by remember { mutableStateOf(false) }
+
+    // Silent background auto-sign-in for returning Google users (never blocks AI chat)
+    LaunchedEffect(Unit) {
+        attemptAutoSignIn(
+            context = context,
+            credentialManager = credentialManager,
+            onAuthSuccess = { /* AuthStateListener updates ViewModel automatically */ },
+            onUnauthenticated = { /* Stay in instant full-screen chatbot */ },
+            scope = scope
+        )
+    }
+
+    fun triggerGoogleSignIn() {
+        if (isSigningIn) return
+        isSigningIn = true
+        onGoogleSignInClicked(
+            context = context,
+            credentialManager = credentialManager,
+            onAuthSuccess = {
+                isSigningIn = false
+                viewModel.showStatusNotice("Signed in with Google! Your chats & personal details now sync to cloud.")
+            },
+            onAuthError = { msg ->
+                isSigningIn = false
+                viewModel.showStatusNotice(msg)
+            },
+            scope = scope,
+            onAuthCancelled = {
+                isSigningIn = false
+            }
+        )
+    }
+
+    // Zero-permission Android Photo Picker (Play Policy compliant)
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.attachImageFromUri(uri)
+        }
+    }
 
     var hasAudioPermission by remember {
         mutableStateOf(
@@ -118,7 +158,6 @@ private fun VoxaApp(viewModel: VoxaViewModel = viewModel()) {
             ) == PackageManager.PERMISSION_GRANTED
         )
     }
-
     var startListeningAfterPermission by remember { mutableStateOf(false) }
 
     val audioPermissionLauncher = rememberLauncherForActivityResult(
@@ -142,151 +181,178 @@ private fun VoxaApp(viewModel: VoxaViewModel = viewModel()) {
         }
     }
 
-    if (uiState.activeDestination != AppDestination.CHAT) {
+    fun launchPhotoPicker() {
+        photoPickerLauncher.launch(
+            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+        )
+    }
+
+    BackHandler(enabled = drawerState.isOpen) {
+        scope.launch { drawerState.close() }
+    }
+    if (!drawerState.isOpen && uiState.activeDestination != AppDestination.CHAT) {
         BackHandler {
             viewModel.selectDestination(AppDestination.CHAT)
         }
     }
 
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val useNavigationRail = maxWidth >= 600.dp
+    val drawerDisplayName = uiState.userProfile?.preferredDisplayName(
+        fallback = uiState.authAccount.displayName.orEmpty()
+            .ifBlank { uiState.authAccount.email ?: "Personal Assistant" }
+    ) ?: uiState.authAccount.displayName.orEmpty()
+        .ifBlank { uiState.authAccount.email ?: "Personal Assistant" }
 
-        if (useNavigationRail) {
-            Scaffold(
-                contentWindowInsets = WindowInsets.safeDrawing
-            ) { innerPadding ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(innerPadding)
-                ) {
-                    NavigationRail(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-                    ) {
-                        NAV_TABS.forEach { tab ->
-                            val selected = uiState.activeDestination == tab.destination
-                            NavigationRailItem(
-                                selected = selected,
-                                onClick = { viewModel.selectDestination(tab.destination) },
-                                icon = {
-                                    Icon(
-                                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                        contentDescription = stringResource(tab.labelRes)
-                                    )
-                                },
-                                label = { Text(stringResource(tab.labelRes)) },
-                                modifier = Modifier.testTag("nav_item_${tab.destination.route}")
-                            )
-                        }
-                    }
+    val copiedMessage = stringResource(R.string.chat_copied)
 
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxSize(),
-                        contentAlignment = Alignment.TopCenter
-                    ) {
-                        DestinationContent(
-                            uiState = uiState,
-                            hasAudioPermission = hasAudioPermission,
-                            viewModel = viewModel,
-                            onRequestMicAndListen = ::requestMicAndListen,
-                            onRequestPermissionOnly = {
-                                startListeningAfterPermission = false
-                                audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                            }
-                        )
+    ModalNavigationDrawer(
+        drawerState = drawerState,
+        gesturesEnabled = uiState.activeDestination == AppDestination.CHAT || drawerState.isOpen,
+        drawerContent = {
+            ChatHistoryDrawerSheet(
+                conversations = uiState.conversations,
+                activeConversationId = uiState.activeConversationId,
+                customLlms = uiState.customLlms,
+                activeCustomLlmId = uiState.activeCustomLlmId,
+                memoryCount = uiState.memories.size,
+                userDisplayName = drawerDisplayName,
+                userEmail = uiState.authAccount.email,
+                isSignedIn = uiState.isSignedIn,
+                isSigningIn = isSigningIn,
+                onNewChat = {
+                    viewModel.startNewChat()
+                    scope.launch { drawerState.close() }
+                },
+                onSelectConversation = { conv ->
+                    viewModel.selectConversation(conv)
+                    scope.launch { drawerState.close() }
+                },
+                onDeleteConversation = viewModel::deleteConversation,
+                onSelectCustomLlm = { llm ->
+                    viewModel.selectCustomLlm(llm)
+                    scope.launch { drawerState.close() }
+                },
+                onOpenLlmStudio = {
+                    viewModel.selectDestination(AppDestination.LLM_STUDIO)
+                    scope.launch { drawerState.close() }
+                },
+                onOpenVoiceLive = {
+                    viewModel.selectDestination(AppDestination.VOICE)
+                    scope.launch { drawerState.close() }
+                },
+                onOpenProfile = {
+                    viewModel.selectDestination(AppDestination.PROFILE)
+                    scope.launch { drawerState.close() }
+                },
+                onSignInWithGoogle = { triggerGoogleSignIn() },
+                onSignOut = {
+                    scope.launch { drawerState.close() }
+                    signOutFromVoxa(credentialManager, scope) {
+                        viewModel.onSignedOutCleanup()
                     }
                 }
-            }
-        } else {
-            Scaffold(
-                contentWindowInsets = WindowInsets.safeDrawing,
-                bottomBar = {
-                    NavigationBar(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-                    ) {
-                        NAV_TABS.forEach { tab ->
-                            val selected = uiState.activeDestination == tab.destination
-                            NavigationBarItem(
-                                selected = selected,
-                                onClick = { viewModel.selectDestination(tab.destination) },
-                                icon = {
-                                    Icon(
-                                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                        contentDescription = stringResource(tab.labelRes)
-                                    )
-                                },
-                                label = { Text(stringResource(tab.labelRes)) },
-                                modifier = Modifier.testTag("nav_item_${tab.destination.route}")
-                            )
-                        }
-                    }
-                }
-            ) { innerPadding ->
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(innerPadding),
-                    contentAlignment = Alignment.TopCenter
-                ) {
-                    DestinationContent(
+            )
+        }
+    ) {
+        Scaffold(
+            contentWindowInsets = WindowInsets.safeDrawing,
+            containerColor = MaterialTheme.colorScheme.background
+        ) { innerPadding ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+                contentAlignment = Alignment.TopCenter
+            ) {
+                when (uiState.activeDestination) {
+                    AppDestination.CHAT -> ChatScreen(
+                        uiState = uiState,
+                        fallbackUserName = uiState.authAccount.displayName,
+                        onOpenHistoryDrawer = { scope.launch { drawerState.open() } },
+                        onSelectModelPreset = viewModel::selectModelPreset,
+                        onSelectMode = viewModel::selectMode,
+                        onInputChanged = viewModel::updateInputText,
+                        onPickPhotoClick = ::launchPhotoPicker,
+                        onRemovePhotoClick = viewModel::clearAttachedImage,
+                        onSendClick = viewModel::sendCurrentInput,
+                        onCancelGeneration = viewModel::cancelGeneration,
+                        onMicClick = ::requestMicAndListen,
+                        onStopMicClick = viewModel::stopVoiceListening,
+                        onStarterClick = viewModel::sendStarterPrompt,
+                        onToggleAutoSpeak = viewModel::toggleAutoSpeak,
+                        onNewChatClick = viewModel::startNewChat,
+                        onSpeakMessage = viewModel::toggleSpeakMessage,
+                        onRegenerateLast = viewModel::regenerateLastResponse,
+                        onRememberMessage = viewModel::quickRememberFromChat,
+                        onNotifyCopied = { viewModel.showStatusNotice(copiedMessage) },
+                        onRetryClick = viewModel::retryLastFailedPrompt,
+                        onDismissError = viewModel::dismissError,
+                        onDismissNotice = viewModel::dismissStatusNotice,
+                        onOpenVoiceStudio = { viewModel.selectDestination(AppDestination.VOICE) },
+                        onOpenProfileTab = { viewModel.selectDestination(AppDestination.PROFILE) },
+                        onOpenLlmStudio = { viewModel.selectDestination(AppDestination.LLM_STUDIO) },
+                        onSelectCustomLlm = viewModel::selectCustomLlm,
+                        onClearCustomLlm = viewModel::clearActiveCustomLlm
+                    )
+
+                    AppDestination.VOICE -> VoiceModeScreen(
                         uiState = uiState,
                         hasAudioPermission = hasAudioPermission,
-                        viewModel = viewModel,
-                        onRequestMicAndListen = ::requestMicAndListen,
-                        onRequestPermissionOnly = {
+                        onRequestAudioPermission = {
                             startListeningAfterPermission = false
                             audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                        }
+                        },
+                        onStartListening = ::requestMicAndListen,
+                        onStopListening = viewModel::stopVoiceListening,
+                        onCancelGeneration = viewModel::cancelGeneration,
+                        onStopSpeaking = viewModel::stopSpeaking,
+                        onSendVoicePrompt = viewModel::sendVoicePrompt,
+                        onReplayLastReply = viewModel::replayLastVoiceReply,
+                        onRetryFailedPrompt = viewModel::retryLastFailedPrompt,
+                        onUpdateSpeechRate = viewModel::updateSpeechRate,
+                        onOpenChatTab = { viewModel.selectDestination(AppDestination.CHAT) },
+                        onDismissError = viewModel::dismissError
+                    )
+
+                    AppDestination.PROFILE -> ProfileScreen(
+                        uiState = uiState,
+                        userEmail = uiState.authAccount.email,
+                        defaultDisplayName = uiState.authAccount.displayName,
+                        isSignedIn = uiState.isSignedIn,
+                        isSigningIn = isSigningIn,
+                        onBackToChat = { viewModel.selectDestination(AppDestination.CHAT) },
+                        onSignInWithGoogle = ::triggerGoogleSignIn,
+                        onSaveProfile = viewModel::saveUserProfile,
+                        onAddMemory = viewModel::addMemory,
+                        onUpdateMemory = viewModel::updateMemory,
+                        onTogglePinMemory = viewModel::toggleMemoryPinned,
+                        onDeleteMemory = viewModel::deleteMemory,
+                        onTestPersonalKnowledge = viewModel::saveProfileAndTestInChat,
+                        onSignOut = {
+                            signOutFromVoxa(credentialManager, scope) {
+                                viewModel.onSignedOutCleanup()
+                            }
+                        },
+                        onDismissNotice = viewModel::dismissStatusNotice,
+                        onDismissError = viewModel::dismissError
+                    )
+
+                    AppDestination.LLM_STUDIO -> LlmStudioScreen(
+                        uiState = uiState,
+                        onBackToChat = { viewModel.selectDestination(AppDestination.CHAT) },
+                        onAutoBuildBlueprint = viewModel::autoBuildLlmBlueprint,
+                        onSaveLlm = viewModel::saveCustomLlm,
+                        onSelectLlmForChat = viewModel::selectCustomLlm,
+                        onUseDefaultVoxa = {
+                            viewModel.clearActiveCustomLlm()
+                            viewModel.selectDestination(AppDestination.CHAT)
+                        },
+                        onDeleteLlm = viewModel::deleteCustomLlm,
+                        onConsumeGeneratedDraft = viewModel::consumeGeneratedLlmDraft,
+                        onDismissError = viewModel::dismissError,
+                        onDismissNotice = viewModel::dismissStatusNotice
                     )
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun DestinationContent(
-    uiState: com.example.viewmodel.VoxaUiState,
-    hasAudioPermission: Boolean,
-    viewModel: VoxaViewModel,
-    onRequestMicAndListen: () -> Unit,
-    onRequestPermissionOnly: () -> Unit
-) {
-    when (uiState.activeDestination) {
-        AppDestination.CHAT -> ChatScreen(
-            uiState = uiState,
-            onSelectMode = viewModel::selectMode,
-            onInputChanged = viewModel::updateInputText,
-            onSendClick = viewModel::sendCurrentInput,
-            onMicClick = onRequestMicAndListen,
-            onStopMicClick = viewModel::stopVoiceListening,
-            onStarterClick = viewModel::sendStarterPrompt,
-            onToggleAutoSpeak = viewModel::toggleAutoSpeak,
-            onNewChatClick = viewModel::startNewChat,
-            onSpeakMessage = viewModel::toggleSpeakMessage,
-            onRetryClick = viewModel::retryLastFailedPrompt,
-            onDismissError = viewModel::dismissError,
-            onOpenVoiceStudio = { viewModel.selectDestination(AppDestination.VOICE) }
-        )
-
-        AppDestination.VOICE -> VoiceModeScreen(
-            uiState = uiState,
-            hasAudioPermission = hasAudioPermission,
-            onRequestAudioPermission = onRequestPermissionOnly,
-            onStartListening = onRequestMicAndListen,
-            onStopListening = viewModel::stopVoiceListening,
-            onStopSpeaking = viewModel::stopSpeaking,
-            onUpdateSpeechRate = viewModel::updateSpeechRate,
-            onOpenChatTab = { viewModel.selectDestination(AppDestination.CHAT) },
-            onDismissError = viewModel::dismissError
-        )
-
-        AppDestination.GUIDE -> TechGuideScreen(
-            selectedCategory = uiState.selectedGuideCategory,
-            onSelectCategory = viewModel::selectGuideCategory,
-            onAskVoxa = viewModel::askFromGuide
-        )
     }
 }

@@ -1,0 +1,289 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Complete personal profile details used by Voxa to personalize text and voice assistance.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated Firebase UID owning this profile."
+        },
+        "fullName": {
+          "type": "string",
+          "description": "User's full name."
+        },
+        "nickname": {
+          "type": "string",
+          "description": "Preferred name or nickname Voxa uses when greeting the user."
+        },
+        "roleTitle": {
+          "type": "string",
+          "description": "Current occupation, job title, or study focus."
+        },
+        "location": {
+          "type": "string",
+          "description": "City, country, or timezone."
+        },
+        "languages": {
+          "type": "string",
+          "description": "Spoken and preferred languages."
+        },
+        "skills": {
+          "type": "string",
+          "description": "Technical and personal skills."
+        },
+        "learningGoals": {
+          "type": "string",
+          "description": "Active career, tech, or personal learning goals."
+        },
+        "dailyRoutine": {
+          "type": "string",
+          "description": "Typical daily schedule, peak focus hours, and habits."
+        },
+        "interests": {
+          "type": "string",
+          "description": "Hobbies, topics, and personal interests."
+        },
+        "communicationStyle": {
+          "type": "string",
+          "enum": ["BALANCED", "CONCISE", "DETAILED", "FRIENDLY", "DIRECT"],
+          "description": "How Voxa should structure and deliver replies."
+        },
+        "bioNotes": {
+          "type": "string",
+          "description": "Additional personal context, lifestyle preferences, or important life notes."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp() on creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp() on each save."
+        }
+      },
+      "required": ["userId", "fullName", "createdAt", "updatedAt"]
+    },
+    "PersonalMemory": {
+      "title": "PersonalMemory",
+      "description": "Individual personal fact, project detail, contact note, or preference remembered by Voxa.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated Firebase UID owning this memory."
+        },
+        "title": {
+          "type": "string",
+          "description": "Short label for the memory item."
+        },
+        "detail": {
+          "type": "string",
+          "description": "Full personal detail Voxa should know."
+        },
+        "category": {
+          "type": "string",
+          "enum": ["PERSONAL", "WORK", "GOALS", "ROUTINE", "PREFERENCES", "CONTACTS"],
+          "description": "Category tag for organizing personal details."
+        },
+        "pinned": {
+          "type": "boolean",
+          "description": "Whether this memory is prioritized in Voxa's AI context."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp() on creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp() on update."
+        }
+      },
+      "required": ["userId", "title", "detail", "category", "pinned", "createdAt", "updatedAt"]
+    },
+    "ChatConversation": {
+      "title": "ChatConversation",
+      "description": "A saved multi-turn chat thread displayed in the Gemini-style chat history drawer.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated Firebase UID owning this conversation."
+        },
+        "title": {
+          "type": "string",
+          "description": "Short title summarizing the conversation."
+        },
+        "lastMessagePreview": {
+          "type": "string",
+          "description": "Snippet of the latest message in the thread."
+        },
+        "modeId": {
+          "type": "string",
+          "description": "Assistant mode identifier used in the thread."
+        },
+        "messageCount": {
+          "type": "integer",
+          "description": "Number of persisted messages in this conversation."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the thread was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest activity."
+        }
+      },
+      "required": ["userId", "title", "lastMessagePreview", "modeId", "messageCount", "createdAt", "updatedAt"]
+    },
+    "StoredChatMessage": {
+      "title": "StoredChatMessage",
+      "description": "A single persisted user or assistant message inside a chat conversation.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated Firebase UID owning this message."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["USER", "ASSISTANT"],
+          "description": "Sender role."
+        },
+        "content": {
+          "type": "string",
+          "description": "Message text content."
+        },
+        "modeId": {
+          "type": "string",
+          "description": "Assistant mode used for this turn."
+        },
+        "isVoiceOrigin": {
+          "type": "boolean",
+          "description": "Whether this message originated from voice mode."
+        },
+        "hasImageAttachment": {
+          "type": "boolean",
+          "description": "Whether the user attached a photo to this prompt."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the message was persisted."
+        }
+      },
+      "required": ["userId", "role", "content", "modeId", "isVoiceOrigin", "hasImageAttachment", "createdAt"]
+    },
+    "CustomLlmConfig": {
+      "title": "CustomLlmConfig",
+      "description": "A user-created custom LLM persona with custom instructions, injected knowledge base data, model preset, output format, and temperature.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated Firebase UID owning this custom LLM."
+        },
+        "name": {
+          "type": "string",
+          "description": "Display name of the custom LLM."
+        },
+        "tagline": {
+          "type": "string",
+          "description": "Short summary of what this custom LLM specializes in."
+        },
+        "systemInstructions": {
+          "type": "string",
+          "description": "Core system prompt controlling how this custom LLM reasons and responds."
+        },
+        "knowledgeData": {
+          "type": "string",
+          "description": "Custom facts, tables, notes, or domain data grounded into every answer."
+        },
+        "modelPresetId": {
+          "type": "string",
+          "enum": ["fast", "balanced", "deep_think"],
+          "description": "Underlying Gemini model speed/reasoning preset."
+        },
+        "outputStyle": {
+          "type": "string",
+          "enum": ["BALANCED", "DATA_TABLES", "STEP_BY_STEP", "CONCISE_FACTS"],
+          "description": "Preferred answer format for data presentation."
+        },
+        "temperature": {
+          "type": "number",
+          "description": "Sampling creativity between 0.0 (precise) and 1.0 (creative)."
+        },
+        "starterPrompts": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Up to 6 quick starter prompts shown when chatting with this custom LLM."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the custom LLM was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the custom LLM was last updated."
+        }
+      },
+      "required": [
+        "userId",
+        "name",
+        "tagline",
+        "systemInstructions",
+        "knowledgeData",
+        "modelPresetId",
+        "outputStyle",
+        "temperature",
+        "starterPrompts",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserProfile"
+      },
+      "description": "Owner-isolated personal profile document for Voxa assistant personalization."
+    },
+    "/users/{userId}/memories/{memoryId}": {
+      "schema": {
+        "$ref": "#/entities/PersonalMemory"
+      },
+      "description": "Owner-isolated subcollection of personal facts and details remembered by Voxa."
+    },
+    "/users/{userId}/conversations/{conversationId}": {
+      "schema": {
+        "$ref": "#/entities/ChatConversation"
+      },
+      "description": "Owner-isolated subcollection of saved chat conversations."
+    },
+    "/users/{userId}/conversations/{conversationId}/messages/{messageId}": {
+      "schema": {
+        "$ref": "#/entities/StoredChatMessage"
+      },
+      "description": "Owner-isolated messages belonging to a saved chat conversation."
+    },
+    "/users/{userId}/custom_llms/{llmId}": {
+      "schema": {
+        "$ref": "#/entities/CustomLlmConfig"
+      },
+      "description": "Owner-isolated subcollection of user-created custom LLMs with custom instructions and knowledge data."
+    }
+  }
+}

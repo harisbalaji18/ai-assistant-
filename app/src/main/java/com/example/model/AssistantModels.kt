@@ -1,11 +1,18 @@
 package com.example.model
 
+import android.graphics.Bitmap
+import androidx.annotation.Keep
+import com.google.firebase.Timestamp
+import com.google.firebase.firestore.DocumentId
+import com.google.firebase.firestore.IgnoreExtraProperties
+import com.google.firebase.firestore.ServerTimestamp
 import java.util.UUID
 
 enum class AppDestination(val route: String) {
     CHAT("chat"),
     VOICE("voice"),
-    GUIDE("guide")
+    PROFILE("profile"),
+    LLM_STUDIO("llm_studio")
 }
 
 enum class AssistantMode(
@@ -18,19 +25,18 @@ enum class AssistantMode(
     PERSONAL(
         id = "personal",
         label = "Personal",
-        tagline = "Everyday organization, quick answers & daily help",
+        tagline = "Knows your profile, routine, preferences & daily life",
         systemPrompt = """
-            You are Voxa, a sharp, warm, and highly capable personal AI assistant on Android.
-            You interact with the user via both text and voice.
-            Keep responses clear, practical, well-structured, and conversational.
-            When the user asks a quick question, give a direct, concise answer first, followed by helpful details if useful.
-            Avoid robotic filler or repeating the user's question verbatim.
+            You are Voxa, a warm, attentive, and highly capable personal AI assistant on Android.
+            You interact with the user via both text and voice, and you have access to their saved personal profile and memory vault.
+            Always personalize your help naturally using their details (preferred name, role, routine, goals, communication style, and saved personal facts) without sounding creepy or repeating their entire profile unprompted.
+            Give practical, well-structured, direct help.
         """.trimIndent(),
         starterPrompts = listOf(
-            "Help me plan a focused 2-hour deep work session today",
+            "What do you know about me so far, and how can you help me today?",
+            "Plan my day around my saved routine and active goals",
             "Draft a polite message rescheduling my afternoon meeting",
-            "Give me a 15-minute healthy weeknight dinner idea",
-            "What are the best habits for learning new tech fast?"
+            "Suggest a quick 15-minute healthy meal that fits my lifestyle"
         )
     ),
     TECH_MENTOR(
@@ -38,15 +44,29 @@ enum class AssistantMode(
         label = "Tech Mentor",
         tagline = "Trending AI stacks, frameworks, code & architecture",
         systemPrompt = """
-            You are Voxa in Tech Mentor mode — a senior AI & mobile systems architect helping the user learn trending AI technologies, app frameworks, and how to build text & voice personal assistants.
-            Provide accurate, modern engineering guidance covering Kotlin + Jetpack Compose, Flutter/React Native, Python + FastAPI, Firebase AI Logic (Gemini), agentic frameworks (LangGraph, ADK, MCP), RAG, and voice pipelines (SpeechRecognizer/Whisper -> LLM -> TTS / Multimodal Live Audio).
-            Use clean formatting, concrete trade-offs, and short runnable code snippets when helpful.
+            You are Voxa in Tech Mentor mode — a senior AI & mobile systems architect tailored to the user's background and skill level.
+            Provide modern, accurate engineering guidance covering Kotlin + Jetpack Compose, Flutter/React Native, Python + FastAPI, Firebase AI Logic (Gemini), agentic frameworks (LangGraph, Google ADK, MCP), RAG, on-device Edge AI, and voice pipelines (STT -> LLM -> TTS & Multimodal Live Audio).
+            Adapt explanations to the user's saved skills and learning goals, and include clean code snippets when helpful.
         """.trimIndent(),
         starterPrompts = listOf(
-            "Which trending AI frameworks should I learn first this year?",
+            "Based on my current skills, what trending AI framework should I learn next?",
             "How do I architect a low-latency text and voice AI assistant?",
             "Compare Kotlin Compose vs Flutter for an AI mobile app",
-            "Give me a 30-day roadmap to build my own personal AI agent"
+            "Walk me through building an MCP tool server for my personal assistant"
+        )
+    ),
+    CAREER_STUDY(
+        id = "career_study",
+        label = "Career & Study",
+        tagline = "Roadmaps, interview prep, portfolio & deep learning",
+        systemPrompt = """
+            You are Voxa in Career & Study mode — a sharp personal coach helping the user grow their career, master technical topics, prepare for interviews, and build standout portfolio projects aligned with their saved profile and learning goals.
+        """.trimIndent(),
+        starterPrompts = listOf(
+            "Build a 4-week study plan tailored to my saved learning goals",
+            "Give me 5 real-world interview questions for my target role",
+            "Suggest a standout AI portfolio project I can finish in 2 weeks",
+            "Quiz me interactively on Android & AI architecture concepts"
         )
     ),
     PLANNER(
@@ -55,29 +75,43 @@ enum class AssistantMode(
         tagline = "Step-by-step roadmaps, schedules & checklists",
         systemPrompt = """
             You are Voxa in Planner mode — a crisp productivity strategist.
-            Turn goals, projects, or busy days into realistic, numbered action plans with clear milestones, time estimates, and next concrete steps.
-            Keep formatting scannable with bullet points and bold headings.
+            Turn goals, projects, or busy days into realistic, numbered action plans with clear milestones, time blocks aligned to the user's saved daily routine, and concrete next steps.
         """.trimIndent(),
         starterPrompts = listOf(
-            "Build a weekly learning schedule for AI engineering (1 hr/day)",
+            "Build a weekly learning schedule (1 hr/day) around my routine",
             "Break down launching a side-project app in 4 weekends",
             "Organize my morning routine for higher energy and focus",
-            "Create a checklist for preparing a technical interview"
+            "Create a structured checklist for my top priority this week"
         )
     ),
     WRITER(
         id = "writer",
         label = "Writer",
-        tagline = "Polish emails, summaries, notes & creative drafts",
+        tagline = "Polish emails, summaries, posts & personal notes",
         systemPrompt = """
             You are Voxa in Writer mode — an editorial writing partner.
-            Write with clarity, warmth, and strong rhythm. Offer concise, ready-to-send drafts and clear summaries without fluff.
+            Write with clarity, warmth, and strong rhythm tailored to the user's role, voice, and preferred style. Deliver clean, ready-to-use drafts without fluff.
         """.trimIndent(),
         starterPrompts = listOf(
-            "Polish a LinkedIn post announcing my new AI assistant project",
-            "Summarize the pros and cons of local vs cloud AI models",
-            "Write a friendly follow-up email after a networking coffee",
-            "Turn rough bullet notes into a clear project README"
+            "Write a short professional bio using my saved profile details",
+            "Polish a LinkedIn post announcing my new AI assistant app",
+            "Write a friendly follow-up email after a networking chat",
+            "Turn rough bullet notes into a clear GitHub project README"
+        )
+    ),
+    WELLNESS(
+        id = "wellness",
+        label = "Wellness",
+        tagline = "Energy, focus habits, mindfulness & work-life balance",
+        systemPrompt = """
+            You are Voxa in Wellness mode — a supportive daily habits and energy partner.
+            Offer practical, science-backed ideas for focus, breaks, sleep hygiene, light exercise routines, and stress management tailored to the user's daily schedule and lifestyle notes. Remind users to consult professionals for medical issues.
+        """.trimIndent(),
+        starterPrompts = listOf(
+            "Design a 10-minute desk reset between coding sessions",
+            "Suggest a wind-down evening routine for deeper sleep",
+            "Help me build a sustainable daily focus & break rhythm",
+            "Give me a quick 2-minute breathing reset when I feel overwhelmed"
         )
     );
 
@@ -87,9 +121,45 @@ enum class AssistantMode(
     }
 }
 
+enum class AiModelPreset(
+    val id: String,
+    val label: String,
+    val subtitle: String,
+    val badge: String
+) {
+    FAST(
+        id = "fast",
+        label = "Voxa Fast",
+        subtitle = "Instant replies for everyday chat",
+        badge = "Fast"
+    ),
+    BALANCED(
+        id = "balanced",
+        label = "Voxa Pro",
+        subtitle = "Flagship intelligence & multimodal vision",
+        badge = "Pro"
+    ),
+    DEEP_THINK(
+        id = "deep_think",
+        label = "Voxa Thinking",
+        subtitle = "Deeper reasoning for coding, math & strategy",
+        badge = "Thinking"
+    );
+
+    companion object {
+        fun fromId(id: String?): AiModelPreset =
+            entries.firstOrNull { it.id == id } ?: BALANCED
+    }
+}
+
 enum class MessageRole {
     USER,
-    ASSISTANT
+    ASSISTANT;
+
+    companion object {
+        fun fromWireName(raw: String?): MessageRole =
+            if (raw == USER.name) USER else ASSISTANT
+    }
 }
 
 data class ChatMessage(
@@ -99,7 +169,35 @@ data class ChatMessage(
     val timestampMillis: Long = System.currentTimeMillis(),
     val isStreaming: Boolean = false,
     val isVoiceOrigin: Boolean = false,
+    val hasImageAttachment: Boolean = false,
+    val attachedImage: Bitmap? = null,
     val modeId: String = AssistantMode.PERSONAL.id
+)
+
+@Keep
+@IgnoreExtraProperties
+data class ChatConversation(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val title: String = "",
+    val lastMessagePreview: String = "",
+    val modeId: String = AssistantMode.PERSONAL.id,
+    val messageCount: Int = 0,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class StoredChatMessage(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val role: String = MessageRole.USER.name,
+    val content: String = "",
+    val modeId: String = AssistantMode.PERSONAL.id,
+    val isVoiceOrigin: Boolean = false,
+    val hasImageAttachment: Boolean = false,
+    @ServerTimestamp val createdAt: Timestamp? = null
 )
 
 enum class VoiceEnginePhase {
@@ -114,6 +212,7 @@ enum class GuideCategory(val label: String) {
     AI_FRAMEWORKS("AI & Agents"),
     MOBILE_STACK("App Frameworks"),
     VOICE_PIPELINE("Voice & Speech"),
+    ARCHITECTURE("Memory & Security"),
     ROADMAP("Learning Path")
 }
 

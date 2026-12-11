@@ -38,6 +38,9 @@ class VoiceController(
     private var speechRecognizer: SpeechRecognizer? = null
     private var textToSpeech: TextToSpeech? = null
     private var currentSpeechRate: Float = 1.0f
+    private var activeFinalUtteranceId: String? = null
+    private var pendingSpeech: Pair<String, String?>? = null
+    private var stopFallbackRunnable: Runnable? = null
 
     private val _state = MutableStateFlow(
         VoiceControllerState(
@@ -68,14 +71,18 @@ class VoiceController(
                         }
 
                         override fun onDone(utteranceId: String?) {
-                            _state.value = _state.value.copy(
-                                isSpeaking = false,
-                                speakingMessageId = null
-                            )
+                            if (utteranceId == activeFinalUtteranceId || activeFinalUtteranceId == null) {
+                                activeFinalUtteranceId = null
+                                _state.value = _state.value.copy(
+                                    isSpeaking = false,
+                                    speakingMessageId = null
+                                )
+                            }
                         }
 
                         @Deprecated("Deprecated in Java")
                         override fun onError(utteranceId: String?) {
+                            activeFinalUtteranceId = null
                             _state.value = _state.value.copy(
                                 isSpeaking = false,
                                 speakingMessageId = null
@@ -83,6 +90,7 @@ class VoiceController(
                         }
 
                         override fun onError(utteranceId: String?, errorCode: Int) {
+                            activeFinalUtteranceId = null
                             _state.value = _state.value.copy(
                                 isSpeaking = false,
                                 speakingMessageId = null
@@ -90,6 +98,11 @@ class VoiceController(
                         }
                     })
                     _state.value = _state.value.copy(isTtsReady = true)
+                    val queued = pendingSpeech
+                    if (queued != null) {
+                        pendingSpeech = null
+                        mainHandler.post { speak(queued.first, queued.second) }
+                    }
                 } else {
                     Log.w(TAG, "TextToSpeech init failed with status=$status")
                 }
@@ -106,11 +119,12 @@ class VoiceController(
 
     fun startListening() {
         mainHandler.post {
+            clearStopFallback()
             stopSpeaking()
             val available = SpeechRecognizer.isRecognitionAvailable(context)
             _state.value = _state.value.copy(isSpeechAvailable = available)
             if (!available) {
-                onSpeechError("On-device speech recognition is not available on this device.")
+                onSpeechError("On-device speech recognition is not available on this device. You can type or tap a quick voice prompt below.")
                 return@post
             }
 
@@ -146,13 +160,17 @@ class VoiceController(
                     }
 
                     override fun onError(error: Int) {
+                        clearStopFallback()
                         val wasPartial = _state.value.partialTranscript.trim()
                         _state.value = _state.value.copy(
                             isListening = false,
                             rmsNormalized = 0f,
                             partialTranscript = ""
                         )
-                        if (error == SpeechRecognizer.ERROR_NO_MATCH && wasPartial.isNotEmpty()) {
+                        if ((error == SpeechRecognizer.ERROR_NO_MATCH ||
+                                error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) &&
+                            wasPartial.isNotEmpty()
+                        ) {
                             onFinalTranscript(wasPartial)
                             return
                         }
@@ -163,8 +181,11 @@ class VoiceController(
                     }
 
                     override fun onResults(results: Bundle?) {
+                        clearStopFallback()
                         val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                        val transcript = matches?.firstOrNull()?.trim().orEmpty()
+                        val transcript = matches?.firstOrNull()?.trim()
+                            ?.ifBlank { _state.value.partialTranscript.trim() }
+                            .orEmpty()
                         _state.value = _state.value.copy(
                             isListening = false,
                             rmsNormalized = 0f,
@@ -173,7 +194,7 @@ class VoiceController(
                         if (transcript.isNotEmpty()) {
                             onFinalTranscript(transcript)
                         } else {
-                            onSpeechError("Didn't catch that. Try speaking a bit closer to the mic.")
+                            onSpeechError("Didn't catch that. Try speaking closer to the mic or tap a quick prompt.")
                         }
                     }
 
@@ -216,45 +237,89 @@ class VoiceController(
 
     fun stopListening() {
         mainHandler.post {
+            clearStopFallback()
+            val capturedPartial = _state.value.partialTranscript.trim()
+            if (capturedPartial.isEmpty()) {
+                destroyRecognizer()
+                _state.value = _state.value.copy(
+                    isListening = false,
+                    rmsNormalized = 0f,
+                    partialTranscript = ""
+                )
+                return@post
+            }
+
             try {
                 speechRecognizer?.stopListening()
             } catch (e: Exception) {
                 Log.w(TAG, "stopListening error", e)
             }
             _state.value = _state.value.copy(isListening = false, rmsNormalized = 0f)
+
+            // If RecognitionListener doesn't deliver onResults promptly, submit the partial transcript.
+            val fallback = Runnable {
+                val pending = _state.value.partialTranscript.trim()
+                if (pending.isNotEmpty()) {
+                    _state.value = _state.value.copy(partialTranscript = "")
+                    destroyRecognizer()
+                    onFinalTranscript(pending)
+                }
+            }
+            stopFallbackRunnable = fallback
+            mainHandler.postDelayed(fallback, 1_500L)
         }
     }
 
+    private fun clearStopFallback() {
+        stopFallbackRunnable?.let { mainHandler.removeCallbacks(it) }
+        stopFallbackRunnable = null
+    }
+
     fun speak(text: String, messageId: String? = null) {
-        val tts = textToSpeech
-        if (tts == null || !_state.value.isTtsReady) {
-            Log.w(TAG, "TTS not ready yet")
-            return
-        }
         val cleanText = sanitizeForSpeech(text)
         if (cleanText.isBlank()) return
 
+        val tts = textToSpeech
+        if (tts == null || !_state.value.isTtsReady) {
+            Log.w(TAG, "TTS not ready yet; queueing speech")
+            pendingSpeech = text to messageId
+            if (tts == null) initTts()
+            return
+        }
+
         tts.stop()
         tts.setSpeechRate(currentSpeechRate)
+
+        val maxLen = TextToSpeech.getMaxSpeechInputLength().coerceAtMost(3200)
+        val chunks = chunkSpeechText(cleanText, maxLen)
+        if (chunks.isEmpty()) return
+
+        val finalId = "${messageId ?: "voice"}_${UUID.randomUUID()}"
+        activeFinalUtteranceId = finalId
         _state.value = _state.value.copy(
             isSpeaking = true,
             speakingMessageId = messageId
         )
 
-        val maxLen = TextToSpeech.getMaxSpeechInputLength().coerceAtMost(3200)
-        val chunks = chunkSpeechText(cleanText, maxLen)
         chunks.forEachIndexed { index, chunk ->
             val queueMode = if (index == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
             val utteranceId = if (index == chunks.lastIndex) {
-                messageId ?: UUID.randomUUID().toString()
+                finalId
             } else {
                 "chunk_${index}_${UUID.randomUUID()}"
             }
-            tts.speak(chunk, queueMode, null, utteranceId)
+            val result = tts.speak(chunk, queueMode, null, utteranceId)
+            if (result == TextToSpeech.ERROR) {
+                activeFinalUtteranceId = null
+                _state.value = _state.value.copy(isSpeaking = false, speakingMessageId = null)
+                return
+            }
         }
     }
 
     fun stopSpeaking() {
+        pendingSpeech = null
+        activeFinalUtteranceId = null
         try {
             textToSpeech?.stop()
         } catch (e: Exception) {
@@ -267,6 +332,7 @@ class VoiceController(
     }
 
     private fun destroyRecognizer() {
+        clearStopFallback()
         try {
             speechRecognizer?.cancel()
             speechRecognizer?.destroy()
