@@ -71,8 +71,31 @@
         <div id="sidebarChatList" class="sidebar-list scrollable-list"></div>
       </div>
 
-      <!-- Direct Android APK Download Card -->
+      <!-- Cloud Sync & Android APK Footer -->
       <div class="sidebar-footer">
+        <div id="cloudSyncCard" class="sync-card">
+          <div id="syncSignedOutBox" class="sync-box">
+            <div class="sync-box-text">
+              <div class="sync-title">Cloud Sync</div>
+              <div class="sync-meta">Sign in with Google to sync chats, LLMs &amp; memory with Voxa Android</div>
+            </div>
+            <button id="googleSignInBtn" class="btn btn-outline btn-sm full-width" type="button">
+              <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="#4285F4" d="M23.49 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z"/><path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96H1.29v3.09C3.26 21.3 7.31 24 12 24z"/><path fill="#FBBC05" d="M5.27 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.98-3.09z"/><path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z"/></svg>
+              <span>Sign in with Google</span>
+            </button>
+          </div>
+          <div id="syncSignedInBox" class="sync-signed-in" hidden>
+            <div class="sync-user-row">
+              <div id="syncUserAvatar" class="sync-avatar">V</div>
+              <div class="sync-user-meta">
+                <div id="syncUserName" class="sync-user-name">Signed in</div>
+                <div id="syncUserEmail" class="sync-user-email">Cloud synced</div>
+              </div>
+            </div>
+            <button id="googleSignOutBtn" class="btn btn-ghost btn-sm" type="button">Sign out</button>
+          </div>
+        </div>
+
         <div class="apk-card">
           <div class="apk-card-top">
             <div class="apk-badge">
@@ -80,7 +103,7 @@
             </div>
             <div>
               <div class="apk-title">Voxa for Android</div>
-              <div class="apk-meta">v1.1 APK &bull; 26.5 MB</div>
+              <div id="sidebarApkMeta" class="apk-meta">v1.1 APK &bull; 27.4 MB</div>
             </div>
           </div>
           <div class="apk-card-actions">
@@ -201,7 +224,7 @@
               <svg id="stopIcon" viewBox="0 0 24 24" width="16" height="16" fill="currentColor" hidden><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
             </button>
           </form>
-          <p class="composer-footnote">Voxa Web &bull; Powered by Gemini &bull; Personal details &amp; Custom LLMs stay saved in your browser</p>
+          <p id="composerFootnote" class="composer-footnote">Voxa Web &bull; Powered by Gemini &bull; Sign in with Google to sync with Voxa Android</p>
         </div>
       </main>
 
@@ -291,7 +314,7 @@
 
                 <label class="field">
                   <span>Creativity: <strong id="llmTempLabel">0.7</strong></span>
-                  <input id="llmTempInput" type="range" min="0.1" max="1.2" step="0.1" value="0.7" class="range-input" />
+                  <input id="llmTempInput" type="range" min="0.1" max="1.0" step="0.1" value="0.7" class="range-input" />
                 </label>
               </div>
 
@@ -346,7 +369,13 @@
                 </label>
                 <label class="field">
                   <span>Preferred Answer Style</span>
-                  <input id="profStyle" type="text" class="text-input" placeholder="e.g. Direct, practical, with data tables" />
+                  <select id="profStyle" class="text-input">
+                    <option value="BALANCED">Balanced (Clear &amp; Structured)</option>
+                    <option value="CONCISE">Concise (Short &amp; Scannable)</option>
+                    <option value="DETAILED">Detailed (In-Depth Explanations)</option>
+                    <option value="FRIENDLY">Friendly (Warm &amp; Conversational)</option>
+                    <option value="DIRECT">Direct (Straight to the Point)</option>
+                  </select>
                 </label>
               </div>
 
@@ -400,7 +429,7 @@
           <img src="/assets/voxa-icon.jpg" alt="Voxa icon" class="brand-icon" width="44" height="44" />
           <div>
             <h2 id="apkModalTitle" class="modal-title">Download Voxa for Android</h2>
-            <p class="modal-subtitle">Version 1.1 &bull; 26.5 MB &bull; Android 7.0+</p>
+            <p id="apkModalSubtitle" class="modal-subtitle">Version 1.1 &bull; 27.4 MB &bull; Android 7.0+</p>
           </div>
         </div>
         <button id="closeApkModalBtn" class="icon-btn" type="button" aria-label="Close download modal">
@@ -409,12 +438,12 @@
       </div>
 
       <p class="modal-body-text">
-        Install the native Voxa Android app directly on your phone for full voice mode, Gemini AI, Custom LLM Studio, and optional Google Sign-In cloud sync.
+        Install the native Voxa Android app for hands-free Voice Studio, camera &amp; photo analysis, Custom LLM Studio, and real-time Firebase Cloud Sync with this Web app.
       </p>
 
       <a id="modalApkDownloadLink" href="/downloads/Voxa-v1.1.apk" download="Voxa-v1.1.apk" class="btn btn-primary full-width modal-download-btn">
         <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-        <span>Download Voxa-v1.1.apk (26.5 MB)</span>
+        <span id="modalApkDownloadText">Download Voxa-v1.1.apk (27.4 MB)</span>
       </a>
 
       <div class="install-steps">
@@ -431,12 +460,17 @@
           <div><strong>Tap Install</strong> (if prompted, enable <em>Allow from this source</em> for your browser).</div>
         </div>
       </div>
+
+      <p class="modal-note">
+        Note: This preview APK is debug-signed. For Play Store or broad physical-device distribution, sign a release build with your own upload keystore and register its SHA-256 in Firebase Console.
+      </p>
     </div>
   </div>
 
   <!-- Toast Notification -->
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
+  <script src="/firebase-sync.js" defer></script>
   <script src="/app.js" defer></script>
 </body>
 </html>

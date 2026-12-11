@@ -183,6 +183,7 @@ data class ChatConversation(
     val title: String = "",
     val lastMessagePreview: String = "",
     val modeId: String = AssistantMode.PERSONAL.id,
+    val customLlmId: String? = null,
     val messageCount: Int = 0,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
@@ -200,6 +201,7 @@ data class StoredChatMessage(
     @PropertyName("isVoiceOrigin")
     val isVoiceOrigin: Boolean = false,
     val hasImageAttachment: Boolean = false,
+    val imageThumbnailBase64: String? = null,
     @ServerTimestamp val createdAt: Timestamp? = null
 )
 
@@ -209,24 +211,3 @@ enum class VoiceEnginePhase {
     THINKING,
     SPEAKING
 }
-
-enum class GuideCategory(val label: String) {
-    ALL("All"),
-    AI_FRAMEWORKS("AI & Agents"),
-    MOBILE_STACK("App Frameworks"),
-    VOICE_PIPELINE("Voice & Speech"),
-    ARCHITECTURE("Memory & Security"),
-    ROADMAP("Learning Path")
-}
-
-data class TechGuideItem(
-    val id: String,
-    val title: String,
-    val category: GuideCategory,
-    val level: String,
-    val tags: List<String>,
-    val summary: String,
-    val whyItMatters: String,
-    val howToUse: String,
-    val askVoxaPrompt: String
-)

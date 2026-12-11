@@ -29,7 +29,6 @@ import com.example.model.buildPersonalContextBlock
 import com.example.voice.VoiceController
 import com.example.voice.VoiceControllerState
 import com.google.firebase.Firebase
-import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -53,7 +52,6 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.util.UUID
 
 private const val TAG = "VoxaViewModel"
 
@@ -89,13 +87,7 @@ private data class LocalSessionState(
     val isSavingProfile: Boolean = false,
     val lastFailedPrompt: String? = null,
     val lastVoiceTranscript: String = "",
-    val lastVoiceReply: String = "",
-    // Local in-memory fallback for guest mode before optional Google Sign-In
-    val guestConversations: List<ChatConversation> = emptyList(),
-    val guestMessagesByConv: Map<String, List<ChatMessage>> = emptyMap(),
-    val guestProfile: UserProfile? = null,
-    val guestMemories: List<PersonalMemory> = emptyList(),
-    val guestCustomLlms: List<CustomLlmConfig> = emptyList()
+    val lastVoiceReply: String = ""
 )
 
 data class VoxaUiState(
@@ -124,8 +116,8 @@ data class VoxaUiState(
     val lastVoiceTranscript: String = "",
     val lastVoiceReply: String = "",
     val voiceState: VoiceControllerState = VoiceControllerState(),
-    val profileState: CloudDataState<UserProfile?> = CloudDataState.Ready(null),
-    val memoriesState: CloudDataState<List<PersonalMemory>> = CloudDataState.Ready(emptyList())
+    val profileState: CloudDataState<UserProfile?> = CloudDataState.Loading,
+    val memoriesState: CloudDataState<List<PersonalMemory>> = CloudDataState.Loading
 ) {
     val isSignedIn: Boolean get() = authAccount.isSignedIn
 
@@ -304,12 +296,6 @@ class VoxaViewModel(
         cloudBundleFlow
     ) { local, voice, prefs, cloud ->
         voiceController.setSpeechRate(prefs.speechRate)
-        val signedIn = cloud.auth.isSignedIn
-        val effectiveProfileState = if (signedIn) cloud.profile else CloudDataState.Ready(local.guestProfile)
-        val effectiveMemoriesState = if (signedIn) cloud.memories else CloudDataState.Ready(local.guestMemories)
-        val effectiveConversations = if (signedIn) cloud.conversations else local.guestConversations
-        val effectiveCustomLlms = if (signedIn) cloud.customLlms else local.guestCustomLlms
-
         VoxaUiState(
             authAccount = cloud.auth,
             activeDestination = local.activeDestination,
@@ -321,8 +307,8 @@ class VoxaViewModel(
             generatedLlmDraft = local.generatedLlmDraft,
             selectedMode = AssistantMode.fromId(prefs.selectedModeId),
             selectedModelPreset = local.selectedModelPreset,
-            customLlms = effectiveCustomLlms,
-            conversations = effectiveConversations,
+            customLlms = cloud.customLlms,
+            conversations = cloud.conversations,
             messages = local.messages,
             inputText = local.inputText,
             attachedImage = local.attachedImage,
@@ -336,8 +322,8 @@ class VoxaViewModel(
             lastVoiceTranscript = local.lastVoiceTranscript,
             lastVoiceReply = local.lastVoiceReply,
             voiceState = voice,
-            profileState = effectiveProfileState,
-            memoriesState = effectiveMemoriesState
+            profileState = cloud.profile,
+            memoriesState = cloud.memories
         )
     }.stateIn(
         scope = viewModelScope,
@@ -346,8 +332,13 @@ class VoxaViewModel(
     )
 
     fun selectDestination(destination: AppDestination) {
-        if (destination != AppDestination.VOICE && voiceController.state.value.isListening) {
-            voiceController.stopListening()
+        if (destination != AppDestination.VOICE) {
+            if (voiceController.state.value.isListening) {
+                voiceController.stopListening()
+            }
+            if (voiceController.state.value.isSpeaking) {
+                voiceController.stopSpeaking()
+            }
         }
         _localState.update {
             it.copy(activeDestination = destination, errorMessage = null, statusNotice = null)
@@ -444,38 +435,8 @@ class VoxaViewModel(
             }
             return
         }
-        val uid = authFlow.value.uid
-        if (uid.isNullOrBlank()) {
-            val id = draft.id?.takeIf { it.isNotBlank() } ?: "local_llm_${UUID.randomUUID()}"
-            val config = CustomLlmConfig(
-                id = id,
-                name = draft.name.trim().take(80),
-                tagline = draft.tagline.trim().take(160),
-                systemInstructions = draft.systemInstructions.trim().take(4000),
-                knowledgeData = draft.knowledgeData.trim().take(12000),
-                modelPresetId = draft.modelPreset.id,
-                outputStyle = draft.outputStyle.name,
-                temperature = draft.temperature.toDouble().coerceIn(0.0, 1.0),
-                starterPrompts = draft.starterPrompts.take(6),
-                createdAt = Timestamp.now(),
-                updatedAt = Timestamp.now()
-            )
-            _localState.update { state ->
-                val updatedList = listOf(config) + state.guestCustomLlms.filterNot { it.id == id }
-                state.copy(
-                    guestCustomLlms = updatedList,
-                    activeCustomLlmId = if (openInChat) id else state.activeCustomLlmId,
-                    activeDestination = if (openInChat) AppDestination.CHAT else state.activeDestination,
-                    activeConversationId = if (openInChat) null else state.activeConversationId,
-                    messages = if (openInChat) emptyList() else state.messages,
-                    errorMessage = null,
-                    statusNotice = if (openInChat) {
-                        "Created \"${config.name}\" — ask it anything!"
-                    } else {
-                        "Saved \"${config.name}\" for this session."
-                    }
-                )
-            }
+        if (authFlow.value.uid.isNullOrBlank()) {
+            _localState.update { it.copy(errorMessage = "Sign in with Google to save custom LLMs.") }
             return
         }
 
@@ -512,18 +473,7 @@ class VoxaViewModel(
     }
 
     fun deleteCustomLlm(llmId: String) {
-        if (llmId.isBlank()) return
-        val uid = authFlow.value.uid
-        if (uid.isNullOrBlank()) {
-            _localState.update { state ->
-                state.copy(
-                    guestCustomLlms = state.guestCustomLlms.filterNot { it.id == llmId },
-                    activeCustomLlmId = if (state.activeCustomLlmId == llmId) null else state.activeCustomLlmId,
-                    statusNotice = "Deleted custom LLM."
-                )
-            }
-            return
-        }
+        if (llmId.isBlank() || authFlow.value.uid.isNullOrBlank()) return
 
         viewModelScope.launch {
             val result = customLlmRepository.deleteCustomLlm(llmId)
@@ -601,10 +551,11 @@ class VoxaViewModel(
             it.copy(
                 activeDestination = AppDestination.CHAT,
                 activeConversationId = null,
+                activeCustomLlmId = null,
                 messages = emptyList(),
                 isGenerating = false,
                 errorMessage = null,
-                statusNotice = "Signed out. You can keep chatting anytime!"
+                statusNotice = null
             )
         }
     }
@@ -633,32 +584,19 @@ class VoxaViewModel(
 
     fun selectConversation(conversation: ChatConversation) {
         if (conversation.id.isBlank()) return
+        val uid = authFlow.value.uid ?: return
         generationJob?.cancel()
         voiceController.stopSpeaking()
 
-        val uid = authFlow.value.uid
-        if (uid.isNullOrBlank()) {
-            val localMsgs = _localState.value.guestMessagesByConv[conversation.id].orEmpty()
-            _localState.update {
-                it.copy(
-                    activeDestination = AppDestination.CHAT,
-                    activeConversationId = conversation.id,
-                    messages = localMsgs,
-                    isLoadingConversation = false,
-                    isGenerating = false,
-                    errorMessage = null,
-                    statusNotice = null,
-                    attachedImage = null
-                )
-            }
-            viewModelScope.launch { preferencesRepository.setSelectedMode(conversation.modeId) }
-            return
-        }
+        // Restore linked Custom LLM if this conversation was created with one
+        val linkedLlmId = conversation.customLlmId
+            ?.takeIf { id -> uiState.value.customLlms.any { it.id == id } }
 
         _localState.update {
             it.copy(
                 activeDestination = AppDestination.CHAT,
                 activeConversationId = conversation.id,
+                activeCustomLlmId = linkedLlmId,
                 isLoadingConversation = true,
                 isGenerating = false,
                 errorMessage = null,
@@ -692,20 +630,7 @@ class VoxaViewModel(
     }
 
     fun deleteConversation(conversationId: String) {
-        if (conversationId.isBlank()) return
-        val uid = authFlow.value.uid
-        if (uid.isNullOrBlank()) {
-            val wasActive = _localState.value.activeConversationId == conversationId
-            _localState.update { state ->
-                state.copy(
-                    guestConversations = state.guestConversations.filterNot { it.id == conversationId },
-                    guestMessagesByConv = state.guestMessagesByConv - conversationId,
-                    statusNotice = "Deleted chat."
-                )
-            }
-            if (wasActive) startNewChat()
-            return
-        }
+        if (conversationId.isBlank() || authFlow.value.uid.isNullOrBlank()) return
 
         viewModelScope.launch {
             val result = chatHistoryRepository.deleteConversation(conversationId)
@@ -745,30 +670,47 @@ class VoxaViewModel(
 
         val lastUserMessage = currentMessages[lastUserIndex]
         val priorMessages = currentMessages.take(lastUserIndex)
+        val trailingAssistantMessages = currentMessages.drop(lastUserIndex + 1)
+            .filter { it.role == MessageRole.ASSISTANT }
+        val activeConvId = _localState.value.activeConversationId
+
+        // Keep the existing user message intact and remove only the trailing assistant turn(s)
         _localState.update {
             it.copy(
-                messages = priorMessages,
+                messages = currentMessages.take(lastUserIndex + 1),
                 errorMessage = null,
                 lastFailedPrompt = null
             )
         }
+
+        // Delete the replaced assistant message(s) in Firestore so regenerating never leaves duplicates
+        if (!activeConvId.isNullOrBlank() && trailingAssistantMessages.isNotEmpty()) {
+            val idsToDelete = trailingAssistantMessages.map { it.id }
+            viewModelScope.launch {
+                chatHistoryRepository.deleteMessages(
+                    conversationId = activeConvId,
+                    messageIds = idsToDelete,
+                    remainingMessageCount = lastUserIndex + 1,
+                    fallbackPreview = lastUserMessage.content
+                ).onFailure { e ->
+                    Log.w(TAG, "Could not remove old assistant reply during regenerate", e)
+                }
+            }
+        }
+
         sendPrompt(
             prompt = lastUserMessage.content,
             attachedImage = lastUserMessage.attachedImage,
             isVoiceOrigin = lastUserMessage.isVoiceOrigin,
-            overrideMode = AssistantMode.fromId(lastUserMessage.modeId)
+            overrideMode = AssistantMode.fromId(lastUserMessage.modeId),
+            reuseExistingUserMessage = lastUserMessage,
+            overridePriorHistory = priorMessages
         )
     }
 
     fun saveUserProfile(draft: UserProfile) {
-        val uid = authFlow.value.uid
-        if (uid.isNullOrBlank()) {
-            _localState.update {
-                it.copy(
-                    guestProfile = draft,
-                    statusNotice = "Saved for this session! Sign in with Google to sync across devices."
-                )
-            }
+        if (authFlow.value.uid.isNullOrBlank()) {
+            _localState.update { it.copy(errorMessage = "Sign in with Google to save your profile.") }
             return
         }
 
@@ -797,17 +739,13 @@ class VoxaViewModel(
     }
 
     fun saveProfileAndTestInChat(draft: UserProfile) {
-        val uid = authFlow.value.uid
+        if (authFlow.value.uid.isNullOrBlank()) return
         viewModelScope.launch {
-            if (uid.isNullOrBlank()) {
-                _localState.update { it.copy(guestProfile = draft) }
-            } else {
-                _localState.update { it.copy(isSavingProfile = true, errorMessage = null) }
-                val saveResult = profileRepository.saveProfile(draft)
-                _localState.update { it.copy(isSavingProfile = false) }
-                saveResult.onFailure { e ->
-                    Log.w(TAG, "Profile sync before test failed; continuing with draft context", e)
-                }
+            _localState.update { it.copy(isSavingProfile = true, errorMessage = null) }
+            val saveResult = profileRepository.saveProfile(draft)
+            _localState.update { it.copy(isSavingProfile = false) }
+            saveResult.onFailure { e ->
+                Log.w(TAG, "Profile sync before test failed; continuing with draft context", e)
             }
             preferencesRepository.setSelectedMode(AssistantMode.PERSONAL.id)
             _localState.update {
@@ -835,25 +773,7 @@ class VoxaViewModel(
     }
 
     fun addMemory(title: String, detail: String, category: MemoryCategory, pinned: Boolean) {
-        val uid = authFlow.value.uid
-        if (uid.isNullOrBlank()) {
-            val item = PersonalMemory(
-                id = UUID.randomUUID().toString(),
-                title = title.trim().take(120),
-                detail = detail.trim().take(800),
-                category = category.name,
-                pinned = pinned,
-                createdAt = Timestamp.now(),
-                updatedAt = Timestamp.now()
-            )
-            _localState.update {
-                it.copy(
-                    guestMemories = listOf(item) + it.guestMemories,
-                    statusNotice = "Saved to personal memory!"
-                )
-            }
-            return
-        }
+        if (authFlow.value.uid.isNullOrBlank()) return
 
         viewModelScope.launch {
             val result = profileRepository.addMemory(title, detail, category, pinned)
@@ -877,26 +797,7 @@ class VoxaViewModel(
         category: MemoryCategory,
         pinned: Boolean
     ) {
-        val uid = authFlow.value.uid
-        if (uid.isNullOrBlank()) {
-            _localState.update { state ->
-                state.copy(
-                    guestMemories = state.guestMemories.map { mem ->
-                        if (mem.id == memoryId) {
-                            mem.copy(
-                                title = title.trim().take(120),
-                                detail = detail.trim().take(800),
-                                category = category.name,
-                                pinned = pinned,
-                                updatedAt = Timestamp.now()
-                            )
-                        } else mem
-                    },
-                    statusNotice = "Updated memory."
-                )
-            }
-            return
-        }
+        if (authFlow.value.uid.isNullOrBlank()) return
 
         viewModelScope.launch {
             val result = profileRepository.updateMemory(memoryId, title, detail, category, pinned)
@@ -925,16 +826,7 @@ class VoxaViewModel(
     }
 
     fun deleteMemory(memoryId: String) {
-        val uid = authFlow.value.uid
-        if (uid.isNullOrBlank()) {
-            _localState.update { state ->
-                state.copy(
-                    guestMemories = state.guestMemories.filterNot { it.id == memoryId },
-                    statusNotice = "Removed from personal memory."
-                )
-            }
-            return
-        }
+        if (authFlow.value.uid.isNullOrBlank()) return
 
         viewModelScope.launch {
             val result = profileRepository.deleteMemory(memoryId)
@@ -1042,7 +934,9 @@ class VoxaViewModel(
         attachedImage: Bitmap? = null,
         isVoiceOrigin: Boolean,
         overrideMode: AssistantMode? = null,
-        overrideProfile: UserProfile? = null
+        overrideProfile: UserProfile? = null,
+        reuseExistingUserMessage: ChatMessage? = null,
+        overridePriorHistory: List<ChatMessage>? = null
     ) {
         generationJob?.cancel()
         voiceController.stopSpeaking()
@@ -1050,13 +944,15 @@ class VoxaViewModel(
         val snapshot = uiState.value
         val activeMode = overrideMode ?: snapshot.selectedMode
         val activePreset = snapshot.selectedModelPreset
+        val activeCustomLlm = snapshot.activeCustomLlm
         val activeProfile = overrideProfile ?: snapshot.userProfile
         val personalContext = buildPersonalContextBlock(activeProfile, snapshot.memories)
-        val priorHistory = _localState.value.messages
+        val priorHistory = overridePriorHistory ?: _localState.value.messages
         val existingConvId = _localState.value.activeConversationId
         val signedInUid = authFlow.value.uid
 
-        val userMessage = ChatMessage(
+        val isRegenerating = reuseExistingUserMessage != null
+        val userMessage = reuseExistingUserMessage ?: ChatMessage(
             role = MessageRole.USER,
             content = prompt,
             isVoiceOrigin = isVoiceOrigin,
@@ -1072,33 +968,14 @@ class VoxaViewModel(
             modeId = activeMode.id
         )
 
-        val localConvId = existingConvId ?: if (signedInUid.isNullOrBlank()) {
-            "local_${UUID.randomUUID()}"
-        } else {
-            null
-        }
-
         _localState.update { state ->
-            val updatedMsgs = state.messages + userMessage + assistantPlaceholder
-            val updatedGuestConvs = if (signedInUid.isNullOrBlank() && localConvId != null) {
-                upsertGuestConversation(
-                    existing = state.guestConversations,
-                    convId = localConvId,
-                    title = deriveConversationTitle(prompt, attachedImage != null),
-                    preview = prompt,
-                    modeId = activeMode.id,
-                    messageCount = priorHistory.size + 1
-                )
-            } else state.guestConversations
-            val updatedGuestMap = if (signedInUid.isNullOrBlank() && localConvId != null) {
-                state.guestMessagesByConv + (localConvId to (priorHistory + userMessage))
-            } else state.guestMessagesByConv
-
+            val updatedMsgs = if (isRegenerating) {
+                state.messages + assistantPlaceholder
+            } else {
+                state.messages + userMessage + assistantPlaceholder
+            }
             state.copy(
-                activeConversationId = localConvId ?: state.activeConversationId,
                 messages = updatedMsgs,
-                guestConversations = updatedGuestConvs,
-                guestMessagesByConv = updatedGuestMap,
                 isGenerating = true,
                 errorMessage = null,
                 statusNotice = null,
@@ -1110,11 +987,11 @@ class VoxaViewModel(
 
         generationJob = viewModelScope.launch {
             try {
-                // CRITICAL: Call Gemini AI immediately without waiting for Firestore network writes!
+                // Stream Gemini reply immediately without blocking on Firestore network writes
                 val finalReply = aiRepository.streamReply(
                     mode = activeMode,
                     preset = activePreset,
-                    customLlm = snapshot.activeCustomLlm,
+                    customLlm = activeCustomLlm,
                     personalContext = personalContext,
                     historyMessages = priorHistory,
                     userPrompt = prompt,
@@ -1144,41 +1021,28 @@ class VoxaViewModel(
                 }
 
                 updateAssistantMessage(assistantPlaceholder.id, finalReply, isStreaming = false)
-                val completedReply = assistantPlaceholder.copy(content = finalReply, isStreaming = false)
 
                 _localState.update { state ->
-                    val updatedGuestConvs = if (signedInUid.isNullOrBlank() && localConvId != null) {
-                        upsertGuestConversation(
-                            existing = state.guestConversations,
-                            convId = localConvId,
-                            title = deriveConversationTitle(prompt, attachedImage != null),
-                            preview = finalReply,
-                            modeId = activeMode.id,
-                            messageCount = priorHistory.size + 2
-                        )
-                    } else state.guestConversations
-                    val updatedGuestMap = if (signedInUid.isNullOrBlank() && localConvId != null) {
-                        state.guestMessagesByConv + (localConvId to (priorHistory + userMessage + completedReply))
-                    } else state.guestMessagesByConv
-
                     state.copy(
                         isGenerating = false,
-                        lastVoiceReply = if (isVoiceOrigin) finalReply else state.lastVoiceReply,
-                        guestConversations = updatedGuestConvs,
-                        guestMessagesByConv = updatedGuestMap
+                        lastVoiceReply = if (isVoiceOrigin) finalReply else state.lastVoiceReply
                     )
                 }
 
-                // Persist completed turn asynchronously to Firestore ONLY when signed in with Google
+                // Persist completed turn asynchronously to Firestore
                 if (!signedInUid.isNullOrBlank()) {
                     viewModelScope.launch {
                         persistTurnToFirestore(
                             existingConvId = existingConvId,
+                            localUserMsgId = userMessage.id,
+                            localAssistantMsgId = assistantPlaceholder.id,
+                            skipUserMessageInsert = isRegenerating && !existingConvId.isNullOrBlank(),
                             prompt = prompt,
                             reply = finalReply,
                             modeId = activeMode.id,
+                            customLlmId = activeCustomLlm?.id,
                             isVoiceOrigin = isVoiceOrigin,
-                            hasImageAttachment = attachedImage != null,
+                            attachedImage = attachedImage,
                             priorCount = priorHistory.size
                         )
                     }
@@ -1215,21 +1079,26 @@ class VoxaViewModel(
 
     private suspend fun persistTurnToFirestore(
         existingConvId: String?,
+        localUserMsgId: String,
+        localAssistantMsgId: String,
+        skipUserMessageInsert: Boolean,
         prompt: String,
         reply: String,
         modeId: String,
+        customLlmId: String?,
         isVoiceOrigin: Boolean,
-        hasImageAttachment: Boolean,
+        attachedImage: Bitmap?,
         priorCount: Int
     ) {
-        var convId = existingConvId?.takeUnless { it.startsWith("local_") }
+        var convId = existingConvId
         val isFirstTurn = convId == null
-        val title = deriveConversationTitle(prompt, hasImageAttachment)
+        val title = deriveConversationTitle(prompt, attachedImage != null)
         if (convId == null) {
             chatHistoryRepository.createConversation(
                 title = title,
                 preview = prompt,
-                modeId = modeId
+                modeId = modeId,
+                customLlmId = customLlmId
             ).onSuccess { newId ->
                 convId = newId
                 _localState.update { it.copy(activeConversationId = newId) }
@@ -1242,18 +1111,29 @@ class VoxaViewModel(
             }
         }
         val targetId = convId ?: return
-        chatHistoryRepository.appendMessage(
-            conversationId = targetId,
-            role = MessageRole.USER,
-            content = prompt,
-            modeId = modeId,
-            isVoiceOrigin = isVoiceOrigin,
-            hasImageAttachment = hasImageAttachment,
-            newMessageCount = priorCount + 1,
-            updatedTitle = if (isFirstTurn) title else null
-        ).onFailure { e ->
-            Log.w(TAG, "Could not save user message to Firestore", e)
+
+        if (!skipUserMessageInsert) {
+            chatHistoryRepository.appendMessage(
+                conversationId = targetId,
+                role = MessageRole.USER,
+                content = prompt,
+                modeId = modeId,
+                isVoiceOrigin = isVoiceOrigin,
+                hasImageAttachment = attachedImage != null,
+                attachedImage = attachedImage,
+                customLlmId = customLlmId,
+                newMessageCount = priorCount + 1,
+                updatedTitle = if (isFirstTurn) title else null
+            ).onSuccess { savedUserDocId ->
+                replaceLocalMessageId(localUserMsgId, savedUserDocId)
+            }.onFailure { e ->
+                Log.w(TAG, "Could not save user message to Firestore", e)
+                _localState.update {
+                    it.copy(errorMessage = "Your message wasn't saved to cloud history: ${e.localizedMessage ?: "Network error."}")
+                }
+            }
         }
+
         chatHistoryRepository.appendMessage(
             conversationId = targetId,
             role = MessageRole.ASSISTANT,
@@ -1261,31 +1141,27 @@ class VoxaViewModel(
             modeId = modeId,
             isVoiceOrigin = isVoiceOrigin,
             hasImageAttachment = false,
+            customLlmId = customLlmId,
             newMessageCount = priorCount + 2
-        ).onFailure { e ->
+        ).onSuccess { savedAssistantDocId ->
+            replaceLocalMessageId(localAssistantMsgId, savedAssistantDocId)
+        }.onFailure { e ->
             Log.w(TAG, "Could not save assistant reply to Firestore", e)
+            _localState.update {
+                it.copy(errorMessage = "Voxa's reply wasn't saved to cloud history: ${e.localizedMessage ?: "Network error."}")
+            }
         }
     }
 
-    private fun upsertGuestConversation(
-        existing: List<ChatConversation>,
-        convId: String,
-        title: String,
-        preview: String,
-        modeId: String,
-        messageCount: Int
-    ): List<ChatConversation> {
-        val current = existing.firstOrNull { it.id == convId }
-        val updated = ChatConversation(
-            id = convId,
-            title = current?.title?.ifBlank { title } ?: title,
-            lastMessagePreview = preview.replace("\n", " ").take(240),
-            modeId = modeId,
-            messageCount = messageCount,
-            createdAt = current?.createdAt ?: Timestamp.now(),
-            updatedAt = Timestamp.now()
-        )
-        return listOf(updated) + existing.filterNot { it.id == convId }
+    private fun replaceLocalMessageId(oldId: String, newFirestoreId: String) {
+        if (oldId == newFirestoreId || newFirestoreId.isBlank()) return
+        _localState.update { state ->
+            state.copy(
+                messages = state.messages.map { msg ->
+                    if (msg.id == oldId) msg.copy(id = newFirestoreId) else msg
+                }
+            )
+        }
     }
 
     private fun deriveConversationTitle(prompt: String, hasImage: Boolean): String {

@@ -88,7 +88,7 @@ fun ProfileScreen(
 ) {
     val cloudProfile = uiState.userProfile
     val accountKey = uiState.authAccount.uid
-    var initializedFromCloud by remember(accountKey) { mutableStateOf(false) }
+    var hasUnsavedEdits by remember(accountKey) { mutableStateOf(false) }
 
     var fullName by remember(accountKey) { mutableStateOf(defaultDisplayName.orEmpty()) }
     var nickname by remember(accountKey) { mutableStateOf("") }
@@ -107,7 +107,7 @@ fun ProfileScreen(
     var selectedMemoryFilter by remember { mutableStateOf<MemoryCategory?>(null) }
 
     LaunchedEffect(accountKey, cloudProfile) {
-        if (cloudProfile != null && !initializedFromCloud) {
+        if (cloudProfile != null && !hasUnsavedEdits) {
             fullName = cloudProfile.fullName
             nickname = cloudProfile.nickname
             roleTitle = cloudProfile.roleTitle
@@ -119,7 +119,6 @@ fun ProfileScreen(
             interests = cloudProfile.interests
             communicationStyle = CommunicationStyle.fromWireName(cloudProfile.communicationStyle)
             bioNotes = cloudProfile.bioNotes
-            initializedFromCloud = true
         }
     }
 
@@ -261,7 +260,10 @@ fun ProfileScreen(
                             color = MaterialTheme.colorScheme.onPrimaryContainer
                         )
                         FilledTonalButton(
-                            onClick = { onTestPersonalKnowledge(draftProfile) },
+                            onClick = {
+                                hasUnsavedEdits = false
+                                onTestPersonalKnowledge(draftProfile)
+                            },
                             enabled = !uiState.isSavingProfile,
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
@@ -348,35 +350,35 @@ fun ProfileScreen(
                 ProfileSectionCard(title = "Identity & Background") {
                     ProfileInputField(
                         value = fullName,
-                        onValueChange = { fullName = it.take(100) },
+                        onValueChange = { fullName = it.take(100); hasUnsavedEdits = true },
                         label = "Full Name",
                         placeholder = "e.g. Haris Mayan",
                         tag = "profile_full_name_input"
                     )
                     ProfileInputField(
                         value = nickname,
-                        onValueChange = { nickname = it.take(50) },
+                        onValueChange = { nickname = it.take(50); hasUnsavedEdits = true },
                         label = "Preferred Nickname",
                         placeholder = "What should Voxa call you?",
                         tag = "profile_nickname_input"
                     )
                     ProfileInputField(
                         value = roleTitle,
-                        onValueChange = { roleTitle = it.take(120) },
+                        onValueChange = { roleTitle = it.take(120); hasUnsavedEdits = true },
                         label = "Role / Occupation / Study",
                         placeholder = "e.g. Mobile Developer, CS Student, Founder",
                         tag = "profile_role_input"
                     )
                     ProfileInputField(
                         value = location,
-                        onValueChange = { location = it.take(100) },
+                        onValueChange = { location = it.take(100); hasUnsavedEdits = true },
                         label = "City & Timezone",
                         placeholder = "e.g. Chennai, India (IST)",
                         tag = "profile_location_input"
                     )
                     ProfileInputField(
                         value = languages,
-                        onValueChange = { languages = it.take(120) },
+                        onValueChange = { languages = it.take(120); hasUnsavedEdits = true },
                         label = "Languages Spoken",
                         placeholder = "e.g. English, Tamil, Hindi",
                         tag = "profile_languages_input"
@@ -389,7 +391,7 @@ fun ProfileScreen(
                 ProfileSectionCard(title = "Skills, Goals & Daily Routine") {
                     ProfileInputField(
                         value = skills,
-                        onValueChange = { skills = it.take(500) },
+                        onValueChange = { skills = it.take(500); hasUnsavedEdits = true },
                         label = "Current Skills & Tools",
                         placeholder = "e.g. Kotlin, Jetpack Compose, Python, Git",
                         singleLine = false,
@@ -397,7 +399,7 @@ fun ProfileScreen(
                     )
                     ProfileInputField(
                         value = learningGoals,
-                        onValueChange = { learningGoals = it.take(500) },
+                        onValueChange = { learningGoals = it.take(500); hasUnsavedEdits = true },
                         label = "Active Learning & Career Goals",
                         placeholder = "e.g. Master AI agents, ship my voice assistant app",
                         singleLine = false,
@@ -405,7 +407,7 @@ fun ProfileScreen(
                     )
                     ProfileInputField(
                         value = dailyRoutine,
-                        onValueChange = { dailyRoutine = it.take(500) },
+                        onValueChange = { dailyRoutine = it.take(500); hasUnsavedEdits = true },
                         label = "Daily Routine & Peak Focus Hours",
                         placeholder = "e.g. Wake 7 AM, deep coding 9 AM-12 PM, workout 6 PM",
                         singleLine = false,
@@ -413,7 +415,7 @@ fun ProfileScreen(
                     )
                     ProfileInputField(
                         value = interests,
-                        onValueChange = { interests = it.take(400) },
+                        onValueChange = { interests = it.take(400); hasUnsavedEdits = true },
                         label = "Interests & Hobbies",
                         placeholder = "e.g. Startups, cricket, music, photography",
                         singleLine = false,
@@ -437,7 +439,7 @@ fun ProfileScreen(
                         CommunicationStyle.entries.forEach { style ->
                             FilterChip(
                                 selected = communicationStyle == style,
-                                onClick = { communicationStyle = style },
+                                onClick = { communicationStyle = style; hasUnsavedEdits = true },
                                 label = { Text(style.label) },
                                 modifier = Modifier.testTag("style_chip_${style.name.lowercase()}")
                             )
@@ -445,7 +447,7 @@ fun ProfileScreen(
                     }
                     ProfileInputField(
                         value = bioNotes,
-                        onValueChange = { bioNotes = it.take(1000) },
+                        onValueChange = { bioNotes = it.take(1000); hasUnsavedEdits = true },
                         label = "Extra Personal Details (Diet, Health, Preferences)",
                         placeholder = "Anything else you want Voxa to keep in mind…",
                         singleLine = false,
@@ -454,7 +456,10 @@ fun ProfileScreen(
                     )
 
                     Button(
-                        onClick = { onSaveProfile(draftProfile) },
+                        onClick = {
+                            hasUnsavedEdits = false
+                            onSaveProfile(draftProfile)
+                        },
                         enabled = !uiState.isSavingProfile,
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier

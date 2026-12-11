@@ -235,20 +235,21 @@ test("Owner can CRUD conversations and messages while cross-user access is denie
   // Empty conversations list must succeed
   await assertSucceeds(convRef.get());
 
-  // Create conversation
+  // Create conversation linked to a Custom LLM
   await assertSucceeds(
     convRef.doc("conv_1").set({
       userId: ALICE_UID,
       title: "Kotlin Coroutines Help",
       lastMessagePreview: "How do StateFlow and SharedFlow differ?",
       modeId: "tech_mentor",
+      customLlmId: "llm_data_analyst",
       messageCount: 1,
       createdAt: created,
       updatedAt: created,
     })
   );
 
-  // Add user and assistant messages
+  // Add user message with image thumbnail and assistant message
   const msgRef = convRef.doc("conv_1").collection("messages");
   await assertSucceeds(
     msgRef.doc("msg_1").set({
@@ -257,7 +258,22 @@ test("Owner can CRUD conversations and messages while cross-user access is denie
       content: "How do StateFlow and SharedFlow differ?",
       modeId: "tech_mentor",
       isVoiceOrigin: false,
-      hasImageAttachment: false,
+      hasImageAttachment: true,
+      imageThumbnailBase64: "dGVzdF90aHVtYm5haWw=",
+      createdAt: created,
+    })
+  );
+
+  // Reject oversized imageThumbnailBase64 (> 180000 chars)
+  await assertFails(
+    msgRef.doc("msg_huge_img").set({
+      userId: ALICE_UID,
+      role: "USER",
+      content: "Huge image",
+      modeId: "tech_mentor",
+      isVoiceOrigin: false,
+      hasImageAttachment: true,
+      imageThumbnailBase64: "A".repeat(180001),
       createdAt: created,
     })
   );
@@ -282,10 +298,11 @@ test("Owner can CRUD conversations and messages while cross-user access is denie
     })
   );
 
-  // Update conversation metadata
+  // Update conversation metadata including customLlmId
   await assertSucceeds(
     convRef.doc("conv_1").update({
       lastMessagePreview: "StateFlow holds state; SharedFlow broadcasts events.",
+      customLlmId: "llm_data_analyst",
       messageCount: 2,
       updatedAt: new Date(Date.now() - 1000),
     })
@@ -305,7 +322,7 @@ test("Owner can CRUD conversations and messages while cross-user access is denie
       .get()
   );
 
-  // Owner can list & delete messages and conversation
+  // Owner can list & delete messages (e.g. during regenerate) and delete conversation
   await assertSucceeds(msgRef.get());
   await assertSucceeds(msgRef.doc("msg_1").delete());
   await assertSucceeds(convRef.doc("conv_1").delete());

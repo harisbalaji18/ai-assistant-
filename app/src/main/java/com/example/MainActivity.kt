@@ -4,7 +4,9 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color as AndroidColor
+import android.net.Uri
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
@@ -38,6 +40,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.core.content.ContextCompat
 import androidx.credentials.CredentialManager
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
@@ -208,18 +213,46 @@ private fun VoxaAuthenticatedApp(
             ) == PackageManager.PERMISSION_GRANTED
         )
     }
+    var audioPermissionDenied by remember { mutableStateOf(false) }
     var startListeningAfterPermission by remember { mutableStateOf(false) }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val grantedNow = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.RECORD_AUDIO
+                ) == PackageManager.PERMISSION_GRANTED
+                hasAudioPermission = grantedNow
+                if (grantedNow) audioPermissionDenied = false
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val audioPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
         hasAudioPermission = granted
+        audioPermissionDenied = !granted
         if (granted && startListeningAfterPermission) {
             startListeningAfterPermission = false
             viewModel.startVoiceListening()
         } else {
             startListeningAfterPermission = false
         }
+    }
+
+    fun openAppSettings() {
+        val settingsIntent = Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.fromParts("package", context.packageName, null)
+        ).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(settingsIntent)
     }
 
     fun requestMicAndListen() {
@@ -346,10 +379,12 @@ private fun VoxaAuthenticatedApp(
                     AppDestination.VOICE -> VoiceModeScreen(
                         uiState = uiState,
                         hasAudioPermission = hasAudioPermission,
+                        audioPermissionDenied = audioPermissionDenied,
                         onRequestAudioPermission = {
                             startListeningAfterPermission = false
                             audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                         },
+                        onOpenAppSettings = ::openAppSettings,
                         onStartListening = ::requestMicAndListen,
                         onStopListening = viewModel::stopVoiceListening,
                         onCancelGeneration = viewModel::cancelGeneration,

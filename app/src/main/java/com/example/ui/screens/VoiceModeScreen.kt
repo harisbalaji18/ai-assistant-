@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.outlined.RecordVoiceOver
 import androidx.compose.material.icons.outlined.Speed
@@ -80,7 +81,9 @@ private val QUICK_VOICE_PROMPTS = listOf(
 fun VoiceModeScreen(
     uiState: VoxaUiState,
     hasAudioPermission: Boolean,
+    audioPermissionDenied: Boolean,
     onRequestAudioPermission: () -> Unit,
+    onOpenAppSettings: () -> Unit,
     onStartListening: () -> Unit,
     onStopListening: () -> Unit,
     onCancelGeneration: () -> Unit,
@@ -262,18 +265,36 @@ fun VoiceModeScreen(
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Text(
-                                text = stringResource(R.string.voice_permission_needed),
+                                text = stringResource(
+                                    if (audioPermissionDenied) R.string.voice_permission_denied_settings
+                                    else R.string.voice_permission_needed
+                                ),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer,
                                 textAlign = TextAlign.Center
                             )
-                            Button(
-                                onClick = onRequestAudioPermission,
-                                modifier = Modifier.testTag("grant_mic_permission_button")
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(Icons.Filled.Mic, contentDescription = null)
-                                Spacer(Modifier.width(8.dp))
-                                Text(stringResource(R.string.voice_grant_permission))
+                                Button(
+                                    onClick = onRequestAudioPermission,
+                                    modifier = Modifier.testTag("grant_mic_permission_button")
+                                ) {
+                                    Icon(Icons.Filled.Mic, contentDescription = null)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(stringResource(R.string.voice_grant_permission))
+                                }
+                                if (audioPermissionDenied) {
+                                    FilledTonalButton(
+                                        onClick = onOpenAppSettings,
+                                        modifier = Modifier.testTag("open_app_settings_button")
+                                    ) {
+                                        Icon(Icons.Filled.Settings, contentDescription = null)
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(stringResource(R.string.voice_open_settings))
+                                    }
+                                }
                             }
                         }
                     }

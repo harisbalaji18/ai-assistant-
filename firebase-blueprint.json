@@ -127,6 +127,10 @@
           "type": "string",
           "description": "Assistant mode identifier used in the thread."
         },
+        "customLlmId": {
+          "type": "string",
+          "description": "Optional ID of the Custom LLM used for this conversation."
+        },
         "messageCount": {
           "type": "integer",
           "description": "Number of persisted messages in this conversation."
@@ -173,6 +177,10 @@
         "hasImageAttachment": {
           "type": "boolean",
           "description": "Whether the user attached a photo to this prompt."
+        },
+        "imageThumbnailBase64": {
+          "type": "string",
+          "description": "Optional compressed JPEG thumbnail encoded in base64 so attached photos render when reloading chat history."
         },
         "createdAt": {
           "type": "string",

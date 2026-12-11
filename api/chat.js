@@ -3,9 +3,9 @@
 const GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models";
 
 const MODEL_CHAINS = {
-  fast: ["gemini-2.5-flash-lite", "gemini-2.5-flash"],
-  balanced: ["gemini-2.5-flash", "gemini-2.5-flash-lite"],
-  deep_think: ["gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite"],
+  fast: ["gemini-3.5-flash-lite", "gemini-2.5-flash-lite", "gemini-2.5-flash"],
+  balanced: ["gemini-4-hydrogen", "gemini-3.5-flash-lite", "gemini-2.5-flash"],
+  deep_think: ["gemini-4-hydrogen", "gemini-2.5-pro", "gemini-2.5-flash"],
 };
 
 const ALLOWED_IMAGE_MIMES = new Set(["image/jpeg", "image/png", "image/webp"]);
@@ -24,7 +24,15 @@ function clampString(value, maxLen) {
 function clampTemperature(value) {
   const num = Number(value);
   if (!Number.isFinite(num)) return 0.7;
-  return Math.max(0, Math.min(1.5, Math.round(num * 100) / 100));
+  return Math.max(0, Math.min(1.0, Math.round(num * 100) / 100));
+}
+
+function normalizeOutputStyle(raw) {
+  const s = clampString(raw, 32).toLowerCase();
+  if (s === "data_tables") return "data_tables";
+  if (s === "concise" || s === "concise_facts") return "concise";
+  if (s === "step_by_step") return "step_by_step";
+  return "balanced";
 }
 
 function buildSystemInstruction({
@@ -54,15 +62,16 @@ function buildSystemInstruction({
     "Formatting guidelines: Use clear Markdown headings, concise bullet points, and Markdown tables (| Col 1 | Col 2 |) whenever the user asks for data, comparisons, schedules, statistics, or structured breakdowns. Be honest when a fact is uncertain."
   );
 
-  if (outputStyle === "data_tables") {
+  const normalizedStyle = normalizeOutputStyle(outputStyle);
+  if (normalizedStyle === "data_tables") {
     parts.push(
       "Output preference: Prioritize clean Markdown data tables with concrete figures, summaries, and structured rows."
     );
-  } else if (outputStyle === "concise") {
+  } else if (normalizedStyle === "concise") {
     parts.push(
       "Output preference: Keep answers concise, direct, and easy to scan in seconds."
     );
-  } else if (outputStyle === "step_by_step") {
+  } else if (normalizedStyle === "step_by_step") {
     parts.push(
       "Output preference: Break solutions into clear numbered step-by-step guides with actionable checkpoints."
     );
@@ -99,6 +108,31 @@ function parseJsonBody(req) {
   }
 }
 
+function buildPayloadForModel(basePayload, model, presetKey) {
+  const generationConfig = { ...basePayload.generationConfig };
+  if (model === "gemini-4-hydrogen") {
+    generationConfig.thinkingConfig = {
+      thinkingLevel: presetKey === "deep_think" ? "MEDIUM" : "LOW",
+    };
+  } else if (model === "gemini-3.5-flash-lite") {
+    generationConfig.thinkingConfig = {
+      thinkingLevel: "MINIMAL",
+    };
+  }
+  return {
+    ...basePayload,
+    generationConfig,
+  };
+}
+
+function extractAnswerText(candidate) {
+  const parts = candidate?.content?.parts || [];
+  return parts
+    .filter((p) => !p.thought && typeof p.text === "string")
+    .map((p) => p.text)
+    .join("");
+}
+
 async function callGeminiModel({ apiKey, model, payload }) {
   const endpoint = `${GEMINI_BASE_URL}/${model}:generateContent`;
   const controller = new AbortController();
@@ -119,6 +153,118 @@ async function callGeminiModel({ apiKey, model, payload }) {
     return { ok: response.ok, status: response.status, data };
   } finally {
     clearTimeout(timeout);
+  }
+}
+
+async function openGeminiStream({ apiKey, model, payload }) {
+  const endpoint = `${GEMINI_BASE_URL}/${model}:streamGenerateContent?alt=sse`;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 28000);
+
+  const response = await fetch(endpoint, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "x-goog-api-key": apiKey,
+    },
+    body: JSON.stringify(payload),
+    signal: controller.signal,
+  });
+
+  if (!response.ok) {
+    clearTimeout(timeout);
+    const data = await response.json().catch(() => ({}));
+    return { ok: false, status: response.status, data, cleanup: () => {} };
+  }
+
+  return {
+    ok: true,
+    status: response.status,
+    response,
+    cleanup: () => clearTimeout(timeout),
+  };
+}
+
+function writeSseEvent(res, obj) {
+  res.write(`data: ${JSON.stringify(obj)}\n\n`);
+}
+
+async function pipeGeminiSseToResponse(streamResponse, model, res) {
+  res.statusCode = 200;
+  res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+  res.setHeader("Cache-Control", "no-cache, no-transform");
+  res.setHeader("Connection", "keep-alive");
+  res.setHeader("X-Accel-Buffering", "no");
+
+  const reader = streamResponse.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let emittedAny = false;
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split("\n");
+      buffer = lines.pop() || "";
+
+      for (const rawLine of lines) {
+        const line = rawLine.trim();
+        if (!line.startsWith("data:")) continue;
+        const jsonStr = line.slice(5).trim();
+        if (!jsonStr || jsonStr === "[DONE]") continue;
+        try {
+          const parsed = JSON.parse(jsonStr);
+          const delta = extractAnswerText(parsed?.candidates?.[0]);
+          if (delta) {
+            emittedAny = true;
+            writeSseEvent(res, { delta, modelUsed: model });
+          }
+        } catch {
+          // Ignore malformed keepalive chunks
+        }
+      }
+    }
+
+    if (buffer.trim().startsWith("data:")) {
+      const jsonStr = buffer.trim().slice(5).trim();
+      if (jsonStr && jsonStr !== "[DONE]") {
+        try {
+          const parsed = JSON.parse(jsonStr);
+          const delta = extractAnswerText(parsed?.candidates?.[0]);
+          if (delta) {
+            emittedAny = true;
+            writeSseEvent(res, { delta, modelUsed: model });
+          }
+        } catch {
+          // Ignore trailing partial chunk
+        }
+      }
+    }
+
+    if (!emittedAny) {
+      writeSseEvent(res, {
+        error: "The AI returned an empty reply. Please try rephrasing your question.",
+      });
+    } else {
+      writeSseEvent(res, { done: true, modelUsed: model });
+    }
+  } catch (err) {
+    writeSseEvent(res, {
+      error:
+        err && err.name === "AbortError"
+          ? "Response timed out before finishing."
+          : "Stream interrupted while generating response.",
+    });
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // Ignore lock release errors
+    }
+    res.end();
   }
 }
 
@@ -215,7 +361,7 @@ module.exports = async function handler(req, res) {
   });
 
   const temperature = clampTemperature(body.temperature);
-  const payload = {
+  const basePayload = {
     system_instruction: {
       parts: [{ text: systemText }],
     },
@@ -226,20 +372,59 @@ module.exports = async function handler(req, res) {
     },
   };
 
+  const wantsStream = body.stream === true;
   const modelsToTry = MODEL_CHAINS[presetKey];
   let lastErrorMessage = "Unable to generate a response right now.";
   let lastStatus = 502;
 
+  if (wantsStream) {
+    for (const model of modelsToTry) {
+      const modelPayload = buildPayloadForModel(basePayload, model, presetKey);
+      try {
+        const opened = await openGeminiStream({
+          apiKey,
+          model,
+          payload: modelPayload,
+        });
+        if (opened.ok && opened.response && opened.response.body) {
+          try {
+            await pipeGeminiSseToResponse(opened.response, model, res);
+          } finally {
+            opened.cleanup();
+          }
+          return;
+        }
+        lastStatus = opened.status || 502;
+        lastErrorMessage =
+          opened.data?.error?.message ||
+          `AI provider responded with status ${lastStatus}.`;
+        if (lastStatus === 400 || lastStatus === 401 || lastStatus === 403) {
+          break;
+        }
+      } catch (err) {
+        lastStatus = err && err.name === "AbortError" ? 504 : 502;
+        lastErrorMessage =
+          err && err.name === "AbortError"
+            ? "Request timed out while waiting for AI response."
+            : "Network error contacting AI service.";
+      }
+    }
+
+    return res
+      .status(lastStatus >= 400 && lastStatus < 600 ? lastStatus : 502)
+      .json({ error: lastErrorMessage });
+  }
+
   for (const model of modelsToTry) {
+    const modelPayload = buildPayloadForModel(basePayload, model, presetKey);
     try {
-      const result = await callGeminiModel({ apiKey, model, payload });
+      const result = await callGeminiModel({
+        apiKey,
+        model,
+        payload: modelPayload,
+      });
       if (result.ok) {
-        const candidateParts =
-          result.data?.candidates?.[0]?.content?.parts || [];
-        const replyText = candidateParts
-          .map((p) => (typeof p.text === "string" ? p.text : ""))
-          .join("")
-          .trim();
+        const replyText = extractAnswerText(result.data?.candidates?.[0]).trim();
 
         if (replyText) {
           res.setHeader("Cache-Control", "no-store");
@@ -269,7 +454,7 @@ module.exports = async function handler(req, res) {
     }
   }
 
-  return res.status(lastStatus >= 400 && lastStatus < 600 ? lastStatus : 502).json({
-    error: lastErrorMessage,
-  });
+  return res
+    .status(lastStatus >= 400 && lastStatus < 600 ? lastStatus : 502)
+    .json({ error: lastErrorMessage });
 };

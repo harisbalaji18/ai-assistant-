@@ -1,6 +1,9 @@
 package com.example.data
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.util.Base64
 import com.example.R
 import com.example.model.ChatConversation
 import com.example.model.ChatMessage
@@ -14,12 +17,18 @@ import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+
+private const val MAX_THUMBNAIL_DIM = 360
+private const val MAX_THUMBNAIL_BASE64_LEN = 175_000
 
 class ChatHistoryRepository(private val db: FirebaseFirestore) {
 
@@ -76,17 +85,23 @@ class ChatHistoryRepository(private val db: FirebaseFirestore) {
                 DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
             ).sortedBy { it.createdAt?.toDate()?.time ?: 0L }
 
-            val messages = stored.map { item ->
-                ChatMessage(
-                    id = item.id,
-                    role = MessageRole.fromWireName(item.role),
-                    content = item.content,
-                    timestampMillis = item.createdAt?.toDate()?.time ?: System.currentTimeMillis(),
-                    isStreaming = false,
-                    isVoiceOrigin = item.isVoiceOrigin,
-                    hasImageAttachment = item.hasImageAttachment,
-                    modeId = item.modeId
-                )
+            val messages = withContext(Dispatchers.Default) {
+                stored.map { item ->
+                    val decodedBitmap = item.imageThumbnailBase64
+                        ?.takeIf { it.isNotBlank() }
+                        ?.let { decodeThumbnailBitmap(it) }
+                    ChatMessage(
+                        id = item.id,
+                        role = MessageRole.fromWireName(item.role),
+                        content = item.content,
+                        timestampMillis = item.createdAt?.toDate()?.time ?: System.currentTimeMillis(),
+                        isStreaming = false,
+                        isVoiceOrigin = item.isVoiceOrigin,
+                        hasImageAttachment = item.hasImageAttachment,
+                        attachedImage = decodedBitmap,
+                        modeId = item.modeId
+                    )
+                }
             }
             Result.success(messages)
         } catch (e: CancellationException) {
@@ -100,7 +115,8 @@ class ChatHistoryRepository(private val db: FirebaseFirestore) {
     suspend fun createConversation(
         title: String,
         preview: String,
-        modeId: String
+        modeId: String,
+        customLlmId: String? = null
     ): Result<String> {
         var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/conversations"
         return try {
@@ -110,18 +126,21 @@ class ChatHistoryRepository(private val db: FirebaseFirestore) {
             val cleanTitle = title.trim().take(120).ifBlank { "New conversation" }
             val cleanPreview = preview.trim().take(240)
             val cleanMode = modeId.trim().take(40).ifBlank { "personal" }
+            val cleanCustomLlm = customLlmId?.trim()?.take(128)?.takeIf { it.isNotBlank() }
 
-            convRef.set(
-                mapOf(
-                    "userId" to uid,
-                    "title" to cleanTitle,
-                    "lastMessagePreview" to cleanPreview,
-                    "modeId" to cleanMode,
-                    "messageCount" to 0,
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
+            val payload = buildMap<String, Any> {
+                put("userId", uid)
+                put("title", cleanTitle)
+                put("lastMessagePreview", cleanPreview)
+                put("modeId", cleanMode)
+                if (cleanCustomLlm != null) {
+                    put("customLlmId", cleanCustomLlm)
+                }
+                put("messageCount", 0)
+                put("createdAt", FieldValue.serverTimestamp())
+                put("updatedAt", FieldValue.serverTimestamp())
+            }
+            convRef.set(payload).await()
             Result.success(convRef.id)
         } catch (e: CancellationException) {
             throw e
@@ -138,6 +157,8 @@ class ChatHistoryRepository(private val db: FirebaseFirestore) {
         modeId: String,
         isVoiceOrigin: Boolean,
         hasImageAttachment: Boolean,
+        attachedImage: Bitmap? = null,
+        customLlmId: String? = null,
         newMessageCount: Int,
         updatedTitle: String? = null
     ): Result<String> {
@@ -147,21 +168,31 @@ class ChatHistoryRepository(private val db: FirebaseFirestore) {
             val cleanContent = content.trim().take(20000)
             require(cleanContent.isNotEmpty()) { "Message content must not be empty" }
             val cleanMode = modeId.trim().take(40).ifBlank { "personal" }
+            val cleanCustomLlm = customLlmId?.trim()?.take(128)?.takeIf { it.isNotBlank() }
+
+            val encodedThumbnail = if (hasImageAttachment && attachedImage != null) {
+                withContext(Dispatchers.Default) { encodeThumbnailBase64(attachedImage) }
+            } else {
+                null
+            }
 
             val convRef = db.collection("users").document(uid)
                 .collection("conversations").document(conversationId)
             val msgRef = convRef.collection("messages").document()
             docPath = msgRef.path
 
-            val msgPayload = mapOf(
-                "userId" to uid,
-                "role" to role.name,
-                "content" to cleanContent,
-                "modeId" to cleanMode,
-                "isVoiceOrigin" to isVoiceOrigin,
-                "hasImageAttachment" to hasImageAttachment,
-                "createdAt" to FieldValue.serverTimestamp()
-            )
+            val msgPayload = buildMap<String, Any> {
+                put("userId", uid)
+                put("role", role.name)
+                put("content", cleanContent)
+                put("modeId", cleanMode)
+                put("isVoiceOrigin", isVoiceOrigin)
+                put("hasImageAttachment", hasImageAttachment)
+                if (encodedThumbnail != null) {
+                    put("imageThumbnailBase64", encodedThumbnail)
+                }
+                put("createdAt", FieldValue.serverTimestamp())
+            }
             msgRef.set(msgPayload).await()
 
             val convUpdate = mutableMapOf<String, Any>(
@@ -170,6 +201,9 @@ class ChatHistoryRepository(private val db: FirebaseFirestore) {
                 "messageCount" to newMessageCount.coerceIn(0, 5000),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
+            if (cleanCustomLlm != null) {
+                convUpdate["customLlmId"] = cleanCustomLlm
+            }
             if (!updatedTitle.isNullOrBlank()) {
                 convUpdate["title"] = updatedTitle.trim().take(120)
             }
@@ -179,6 +213,44 @@ class ChatHistoryRepository(private val db: FirebaseFirestore) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteMessages(
+        conversationId: String,
+        messageIds: List<String>,
+        remainingMessageCount: Int,
+        fallbackPreview: String? = null
+    ): Result<Unit> {
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/conversations/$conversationId/messages"
+        return try {
+            val uid = requireUserId()
+            val validIds = messageIds.filter { it.isNotBlank() && it.matches(Regex("^[a-zA-Z0-9_\\-]+$")) }
+            if (validIds.isEmpty()) return Result.success(Unit)
+
+            val convRef = db.collection("users").document(uid)
+                .collection("conversations").document(conversationId)
+            val batch = db.batch()
+            validIds.forEach { msgId ->
+                val ref = convRef.collection("messages").document(msgId)
+                docPath = ref.path
+                batch.delete(ref)
+            }
+            val convUpdate = mutableMapOf<String, Any>(
+                "messageCount" to remainingMessageCount.coerceIn(0, 5000),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (!fallbackPreview.isNullOrBlank()) {
+                convUpdate["lastMessagePreview"] = fallbackPreview.replace("\n", " ").take(240)
+            }
+            batch.update(convRef, convUpdate)
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
             Result.failure(e)
         }
     }
@@ -203,6 +275,42 @@ class ChatHistoryRepository(private val db: FirebaseFirestore) {
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.DELETE, docPath)
             Result.failure(e)
+        }
+    }
+
+    private fun encodeThumbnailBase64(bitmap: Bitmap): String? {
+        return try {
+            val maxSide = maxOf(bitmap.width, bitmap.height)
+            val scaled = if (maxSide > MAX_THUMBNAIL_DIM) {
+                val scale = MAX_THUMBNAIL_DIM.toFloat() / maxSide.toFloat()
+                Bitmap.createScaledBitmap(
+                    bitmap,
+                    (bitmap.width * scale).toInt().coerceAtLeast(1),
+                    (bitmap.height * scale).toInt().coerceAtLeast(1),
+                    true
+                )
+            } else {
+                bitmap
+            }
+            val out = ByteArrayOutputStream()
+            scaled.compress(Bitmap.CompressFormat.JPEG, 68, out)
+            val encoded = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+            if (scaled !== bitmap) {
+                scaled.recycle()
+            }
+            encoded.takeIf { it.length <= MAX_THUMBNAIL_BASE64_LEN }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun decodeThumbnailBitmap(base64: String): Bitmap? {
+        return try {
+            val cleaned = base64.substringAfter("base64,", base64)
+            val bytes = Base64.decode(cleaned, Base64.DEFAULT)
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        } catch (_: Exception) {
+            null
         }
     }
 }

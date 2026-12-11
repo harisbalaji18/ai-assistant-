@@ -1,7 +1,11 @@
 "use strict";
 
 const GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models";
-const BUILDER_MODELS = ["gemini-2.5-flash", "gemini-2.5-flash-lite"];
+const BUILDER_MODELS = [
+  "gemini-4-hydrogen",
+  "gemini-3.5-flash-lite",
+  "gemini-2.5-flash",
+];
 
 function parseJsonBody(req) {
   if (!req.body) return {};
@@ -16,15 +20,23 @@ function parseJsonBody(req) {
 const BLUEPRINT_SCHEMA = {
   type: "OBJECT",
   properties: {
-    name: { type: "STRING", description: "Short, catchy 2-3 word assistant name" },
-    tagline: { type: "STRING", description: "One-sentence description of what this custom LLM does" },
+    name: {
+      type: "STRING",
+      description: "Short, catchy 2-3 word assistant name",
+    },
+    tagline: {
+      type: "STRING",
+      description: "One-sentence description of what this custom LLM does",
+    },
     systemInstructions: {
       type: "STRING",
-      description: "Detailed system prompt defining persona, expertise, tone, and formatting rules",
+      description:
+        "Detailed system prompt defining persona, expertise, tone, and formatting rules",
     },
     knowledgeTemplate: {
       type: "STRING",
-      description: "Structured starter knowledge notes or reference facts relevant to this domain",
+      description:
+        "Structured starter knowledge notes or reference facts relevant to this domain",
     },
     outputStyle: {
       type: "STRING",
@@ -36,7 +48,7 @@ const BLUEPRINT_SCHEMA = {
     },
     temperature: {
       type: "NUMBER",
-      description: "Creativity value between 0.2 and 1.1",
+      description: "Creativity value between 0.1 and 1.0",
     },
     starterPrompts: {
       type: "ARRAY",
@@ -55,6 +67,32 @@ const BLUEPRINT_SCHEMA = {
     "starterPrompts",
   ],
 };
+
+function buildPayloadForModel(idea, model) {
+  const generationConfig = {
+    temperature: 0.65,
+    responseMimeType: "application/json",
+    responseSchema: BLUEPRINT_SCHEMA,
+  };
+  if (model === "gemini-4-hydrogen") {
+    generationConfig.thinkingConfig = { thinkingLevel: "LOW" };
+  } else if (model === "gemini-3.5-flash-lite") {
+    generationConfig.thinkingConfig = { thinkingLevel: "MINIMAL" };
+  }
+  return {
+    contents: [
+      {
+        role: "user",
+        parts: [
+          {
+            text: `Design a complete, high-utility custom LLM assistant blueprint for this user request:\n"${idea}"\n\nInclude realistic starter knowledge notes and 3 useful starter prompts.`,
+          },
+        ],
+      },
+    ],
+    generationConfig,
+  };
+}
 
 module.exports = async function handler(req, res) {
   if (req.method !== "POST") {
@@ -80,24 +118,6 @@ module.exports = async function handler(req, res) {
     });
   }
 
-  const payload = {
-    contents: [
-      {
-        role: "user",
-        parts: [
-          {
-            text: `Design a complete, high-utility custom LLM assistant blueprint for this user request:\n"${idea}"\n\nInclude realistic starter knowledge notes and 3 useful starter prompts.`,
-          },
-        ],
-      },
-    ],
-    generationConfig: {
-      temperature: 0.65,
-      responseMimeType: "application/json",
-      responseSchema: BLUEPRINT_SCHEMA,
-    },
-  };
-
   let lastError = "Could not generate a custom LLM blueprint right now.";
 
   for (const model of BUILDER_MODELS) {
@@ -110,7 +130,7 @@ module.exports = async function handler(req, res) {
           "Content-Type": "application/json",
           "x-goog-api-key": apiKey,
         },
-        body: JSON.stringify(payload),
+        body: JSON.stringify(buildPayloadForModel(idea, model)),
         signal: controller.signal,
       });
       clearTimeout(timeout);
@@ -122,14 +142,18 @@ module.exports = async function handler(req, res) {
         continue;
       }
 
-      const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || "";
+      const parts = data?.candidates?.[0]?.content?.parts || [];
+      const rawText = parts
+        .filter((p) => !p.thought && typeof p.text === "string")
+        .map((p) => p.text)
+        .join("");
       const parsed = JSON.parse(rawText);
 
       const blueprint = {
-        name: String(parsed.name || "Custom Assistant").slice(0, 60),
+        name: String(parsed.name || "Custom Assistant").slice(0, 80),
         tagline: String(parsed.tagline || "").slice(0, 160),
         systemInstructions: String(parsed.systemInstructions || "").slice(0, 4000),
-        knowledgeData: String(parsed.knowledgeTemplate || "").slice(0, 8000),
+        knowledgeData: String(parsed.knowledgeTemplate || "").slice(0, 12000),
         outputStyle: ["balanced", "data_tables", "concise", "step_by_step"].includes(
           parsed.outputStyle
         )
@@ -142,7 +166,7 @@ module.exports = async function handler(req, res) {
           : "balanced",
         temperature: Math.max(
           0.1,
-          Math.min(1.2, Number(parsed.temperature) || 0.7)
+          Math.min(1.0, Math.round((Number(parsed.temperature) || 0.7) * 10) / 10)
         ),
         starterPrompts: Array.isArray(parsed.starterPrompts)
           ? parsed.starterPrompts.slice(0, 4).map((s) => String(s).slice(0, 120))

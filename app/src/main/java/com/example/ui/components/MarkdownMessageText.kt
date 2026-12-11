@@ -25,6 +25,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -34,10 +35,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -111,13 +116,13 @@ fun MarkdownMessageText(
                                         clipboardManager.setText(AnnotatedString(block.code))
                                         onCodeCopied?.invoke()
                                     },
-                                    modifier = Modifier.size(36.dp)
+                                    modifier = Modifier.minimumInteractiveComponentSize()
                                 ) {
                                     Icon(
                                         imageVector = Icons.Outlined.ContentCopy,
                                         contentDescription = stringResource(R.string.chat_copy),
                                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(16.dp)
+                                        modifier = Modifier.size(18.dp)
                                     )
                                 }
                             }
@@ -304,6 +309,17 @@ private fun MarkdownDataTable(
     val colCount = maxOf(headers.size, rows.maxOfOrNull { it.size } ?: 0)
     if (colCount == 0) return
 
+    // Compute a uniform width per column across header + all body rows so columns stay aligned
+    val colWidths = remember(headers, rows, colCount) {
+        List(colCount) { col ->
+            val maxChars = maxOf(
+                headers.getOrNull(col)?.length ?: 0,
+                rows.maxOfOrNull { it.getOrNull(col)?.length ?: 0 } ?: 0
+            )
+            (maxChars * 7.8f + 32f).dp.coerceIn(108.dp, 224.dp)
+        }
+    }
+
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLowest,
@@ -330,7 +346,7 @@ private fun MarkdownDataTable(
                             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
                             modifier = Modifier
-                                .widthIn(min = 108.dp, max = 220.dp)
+                                .width(colWidths[col])
                                 .padding(horizontal = 8.dp)
                         )
                     }
@@ -359,7 +375,7 @@ private fun MarkdownDataTable(
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = textColor,
                                 modifier = Modifier
-                                    .widthIn(min = 108.dp, max = 220.dp)
+                                    .width(colWidths[col])
                                     .padding(horizontal = 8.dp)
                             )
                         }
@@ -457,6 +473,40 @@ private fun buildInlineStyledText(
     var i = 0
     while (i < text.length) {
         when {
+            text[i] == '[' -> {
+                val closeBracket = text.indexOf("](", i + 1)
+                val closeParen = if (closeBracket != -1) text.indexOf(')', closeBracket + 2) else -1
+                if (closeBracket != -1 && closeParen != -1) {
+                    val label = text.substring(i + 1, closeBracket)
+                    val url = text.substring(closeBracket + 2, closeParen).trim()
+                    val isSafeWebUrl = url.startsWith("https://", ignoreCase = true) ||
+                        url.startsWith("http://", ignoreCase = true)
+                    if (label.isNotEmpty() && isSafeWebUrl) {
+                        withLink(
+                            LinkAnnotation.Url(
+                                url = url,
+                                styles = TextLinkStyles(
+                                    style = SpanStyle(
+                                        color = accentColor,
+                                        fontWeight = FontWeight.Medium,
+                                        textDecoration = TextDecoration.Underline
+                                    )
+                                )
+                            )
+                        ) {
+                            append(label)
+                        }
+                        i = closeParen + 1
+                    } else {
+                        append(text[i])
+                        i++
+                    }
+                } else {
+                    append(text[i])
+                    i++
+                }
+            }
+
             text.startsWith("**", i) -> {
                 val end = text.indexOf("**", i + 2)
                 if (end != -1) {

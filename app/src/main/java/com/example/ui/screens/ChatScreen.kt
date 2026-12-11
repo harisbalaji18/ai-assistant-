@@ -342,6 +342,7 @@ fun ChatScreen(
                                     clipboardManager.setText(AnnotatedString(message.content))
                                     onNotifyCopied()
                                 },
+                                onCodeCopied = onNotifyCopied,
                                 onShare = {
                                     val shareIntent = Intent(Intent.ACTION_SEND).apply {
                                         type = "text/plain"
@@ -994,6 +995,7 @@ private fun GeminiMessageRow(
     isSpeaking: Boolean,
     showRegenerate: Boolean,
     onCopy: () -> Unit,
+    onCodeCopied: () -> Unit,
     onShare: () -> Unit,
     onRemember: () -> Unit,
     onRegenerate: () -> Unit,
@@ -1114,7 +1116,7 @@ private fun GeminiMessageRow(
                 MarkdownMessageText(
                     markdown = message.content,
                     textColor = MaterialTheme.colorScheme.onSurface,
-                    onCodeCopied = onCopy,
+                    onCodeCopied = onCodeCopied,
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(start = 4.dp)

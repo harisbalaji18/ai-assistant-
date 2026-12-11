@@ -3,7 +3,6 @@
     <string name="nav_chat">Chat</string>
     <string name="nav_voice">Voice</string>
     <string name="nav_profile">About Me</string>
-    <string name="nav_guide">Tech Guide</string>
 
     <string name="auth_kicker">PERSONAL TEXT &amp; VOICE AI</string>
     <string name="auth_headline">Meet Voxa, an assistant built around you.</string>
@@ -11,7 +10,6 @@
     <string name="auth_sign_in_google">Sign in with Google</string>
     <string name="auth_feature_voice">Natural text &amp; hands-free voice chat</string>
     <string name="auth_feature_memory">Private cloud vault for your complete personal details</string>
-    <string name="auth_feature_guide">12-topic trending AI &amp; mobile frameworks blueprint</string>
 
     <string name="chat_title">Voxa</string>
     <string name="chat_subtitle">Your personal text &amp; voice assistant</string>
@@ -70,7 +68,9 @@
     <string name="voice_quick_prompts">QUICK VOICE PROMPTS</string>
     <string name="voice_type_placeholder">Or type here to hear Voxa reply aloud…</string>
     <string name="voice_permission_needed">Microphone permission lets you talk directly to Voxa.</string>
+    <string name="voice_permission_denied_settings">Microphone permission is blocked. Tap Enable Microphone or open App Settings to turn it on.</string>
     <string name="voice_grant_permission">Enable Microphone</string>
+    <string name="voice_open_settings">App Settings</string>
     <string name="voice_recognizer_unavailable">Live microphone recognition is unavailable on this device—use the quick prompts or type below to hear Voxa speak aloud.</string>
     <string name="voice_go_to_chat">Open Text Chat</string>
 
@@ -83,16 +83,6 @@
     <string name="profile_memory_vault">Personal Memory Vault</string>
     <string name="profile_add_memory">Add Memory</string>
     <string name="profile_memory_empty">Save custom facts, active projects, family birthdays, diet notes, or key contacts here so Voxa remembers them automatically.</string>
-
-    <string name="guide_title">AI Tech &amp; Frameworks</string>
-    <string name="guide_banner_cd">Light sunlit editorial geometric acoustic and neural banner</string>
-    <string name="guide_banner_kicker">PERSONAL ASSISTANT BLUEPRINT</string>
-    <string name="guide_banner_headline">Trending Stacks &amp; How Voice + Text AI Works</string>
-    <string name="guide_banner_body">12 curated guides on AI agents, voice pipelines, cloud memory, and app frameworks—tap any card to ask Voxa.</string>
-    <string name="guide_pipeline_title">How Voxa\'s Text &amp; Voice Engine Works</string>
-    <string name="guide_ask_voxa">Ask Voxa about this</string>
-    <string name="guide_why_learn">Why it matters</string>
-    <string name="guide_how_to_use">How you use it</string>
 
     <string name="llm_studio_title">LLM Studio</string>
     <string name="llm_studio_subtitle">Create &amp; customize your own AI assistants with custom data</string>
