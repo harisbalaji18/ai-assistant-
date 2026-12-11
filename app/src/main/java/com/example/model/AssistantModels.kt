@@ -5,6 +5,7 @@ import androidx.annotation.Keep
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.DocumentId
 import com.google.firebase.firestore.IgnoreExtraProperties
+import com.google.firebase.firestore.PropertyName
 import com.google.firebase.firestore.ServerTimestamp
 import java.util.UUID
 
@@ -195,6 +196,8 @@ data class StoredChatMessage(
     val role: String = MessageRole.USER.name,
     val content: String = "",
     val modeId: String = AssistantMode.PERSONAL.id,
+    @get:PropertyName("isVoiceOrigin")
+    @PropertyName("isVoiceOrigin")
     val isVoiceOrigin: Boolean = false,
     val hasImageAttachment: Boolean = false,
     @ServerTimestamp val createdAt: Timestamp? = null

@@ -87,25 +87,26 @@ fun ProfileScreen(
     modifier: Modifier = Modifier
 ) {
     val cloudProfile = uiState.userProfile
-    var initializedFromCloud by remember { mutableStateOf(false) }
+    val accountKey = uiState.authAccount.uid
+    var initializedFromCloud by remember(accountKey) { mutableStateOf(false) }
 
-    var fullName by remember { mutableStateOf(defaultDisplayName.orEmpty()) }
-    var nickname by remember { mutableStateOf("") }
-    var roleTitle by remember { mutableStateOf("") }
-    var location by remember { mutableStateOf("") }
-    var languages by remember { mutableStateOf("") }
-    var skills by remember { mutableStateOf("") }
-    var learningGoals by remember { mutableStateOf("") }
-    var dailyRoutine by remember { mutableStateOf("") }
-    var interests by remember { mutableStateOf("") }
-    var communicationStyle by remember { mutableStateOf(CommunicationStyle.BALANCED) }
-    var bioNotes by remember { mutableStateOf("") }
+    var fullName by remember(accountKey) { mutableStateOf(defaultDisplayName.orEmpty()) }
+    var nickname by remember(accountKey) { mutableStateOf("") }
+    var roleTitle by remember(accountKey) { mutableStateOf("") }
+    var location by remember(accountKey) { mutableStateOf("") }
+    var languages by remember(accountKey) { mutableStateOf("") }
+    var skills by remember(accountKey) { mutableStateOf("") }
+    var learningGoals by remember(accountKey) { mutableStateOf("") }
+    var dailyRoutine by remember(accountKey) { mutableStateOf("") }
+    var interests by remember(accountKey) { mutableStateOf("") }
+    var communicationStyle by remember(accountKey) { mutableStateOf(CommunicationStyle.BALANCED) }
+    var bioNotes by remember(accountKey) { mutableStateOf("") }
 
     var showMemoryDialog by remember { mutableStateOf(false) }
     var editingMemory by remember { mutableStateOf<PersonalMemory?>(null) }
     var selectedMemoryFilter by remember { mutableStateOf<MemoryCategory?>(null) }
 
-    LaunchedEffect(cloudProfile) {
+    LaunchedEffect(accountKey, cloudProfile) {
         if (cloudProfile != null && !initializedFromCloud) {
             fullName = cloudProfile.fullName
             nickname = cloudProfile.nickname

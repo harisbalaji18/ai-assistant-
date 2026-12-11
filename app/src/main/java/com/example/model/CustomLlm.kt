@@ -4,6 +4,7 @@ import androidx.annotation.Keep
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.DocumentId
 import com.google.firebase.firestore.IgnoreExtraProperties
+import com.google.firebase.firestore.ServerTimestamp
 
 enum class LlmOutputStyle(
     val label: String,
@@ -50,8 +51,8 @@ data class CustomLlmConfig(
     val outputStyle: String = LlmOutputStyle.BALANCED.name,
     val temperature: Double = 0.6,
     val starterPrompts: List<String> = emptyList(),
-    val createdAt: Timestamp? = null,
-    val updatedAt: Timestamp? = null
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
     fun resolvedModelPreset(): AiModelPreset = AiModelPreset.fromId(modelPresetId)
 

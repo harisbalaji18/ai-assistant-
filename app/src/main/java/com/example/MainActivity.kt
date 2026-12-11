@@ -1,6 +1,7 @@
 package com.example
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color as AndroidColor
 import android.os.Bundle
@@ -24,8 +25,9 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -41,7 +43,6 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.ai.configureAppCheck
-import com.example.auth.attemptAutoSignIn
 import com.example.auth.onGoogleSignInClicked
 import com.example.auth.signOutFromVoxa
 import com.example.data.ChatHistoryRepository
@@ -50,19 +51,24 @@ import com.example.data.PersonalProfileRepository
 import com.example.data.UserPreferencesRepository
 import com.example.model.AppDestination
 import com.example.ui.components.ChatHistoryDrawerSheet
+import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.ChatScreen
 import com.example.ui.screens.LlmStudioScreen
 import com.example.ui.screens.ProfileScreen
 import com.example.ui.screens.VoiceModeScreen
 import com.example.ui.theme.VoxaTheme
 import com.example.viewmodel.VoxaViewModel
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // STEP 1: Configure Firebase App Check with launch intent before any UI or Firebase calls
+        // STEP 1: Configure Firebase App Check with launch intent before any UI, ViewModels, or Firebase calls
         configureAppCheck(this, intent)
 
         // Light system bar icons matching our bright light theme
@@ -77,29 +83,84 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
                 ) {
-                    VoxaChatbotApp()
+                    VoxaRootApp()
                 }
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (!intent.getStringExtra("FIREBASE_APPCHECK_DEBUG_TOKEN").isNullOrEmpty()) {
+            configureAppCheck(this, intent)
         }
     }
 }
 
 @Composable
-private fun VoxaChatbotApp() {
+private fun VoxaRootApp() {
+    val context = LocalContext.current
+    val credentialManager = remember(context) { CredentialManager.create(context) }
+    var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
+
+    DisposableEffect(Unit) {
+        val listener = FirebaseAuth.AuthStateListener { auth ->
+            currentUser = auth.currentUser
+        }
+        Firebase.auth.addAuthStateListener(listener)
+        onDispose {
+            Firebase.auth.removeAuthStateListener(listener)
+        }
+    }
+
+    val signedInUser = currentUser
+    if (signedInUser == null) {
+        Scaffold(
+            contentWindowInsets = WindowInsets.safeDrawing,
+            containerColor = MaterialTheme.colorScheme.background
+        ) { innerPadding ->
+            AuthScreen(
+                credentialManager = credentialManager,
+                onAuthSuccess = { currentUser = Firebase.auth.currentUser },
+                modifier = Modifier.padding(innerPadding)
+            )
+        }
+    } else {
+        val uid = signedInUser.uid
+        // Key authenticated workspace and ViewModel by uid so multi-account state & Firestore listeners isolate cleanly
+        key(uid) {
+            VoxaAuthenticatedApp(
+                currentUserId = uid,
+                credentialManager = credentialManager
+            )
+        }
+    }
+}
+
+@Composable
+private fun VoxaAuthenticatedApp(
+    currentUserId: String,
+    credentialManager: CredentialManager
+) {
     val context = LocalContext.current
     val appContext = context.applicationContext
     val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
 
     val viewModel: VoxaViewModel = viewModel(
+        key = currentUserId,
         factory = viewModelFactory {
             initializer {
+                val firestore = FirebaseFirestore.getInstance(
+                    appContext.getString(R.string.firestore_database_id)
+                )
                 VoxaViewModel(
                     appContext = appContext,
-                    profileRepository = PersonalProfileRepository(appContext),
-                    chatHistoryRepository = ChatHistoryRepository(appContext),
-                    customLlmRepository = CustomLlmRepository(appContext),
+                    currentUserId = currentUserId,
+                    profileRepository = PersonalProfileRepository(firestore),
+                    chatHistoryRepository = ChatHistoryRepository(firestore),
+                    customLlmRepository = CustomLlmRepository(firestore),
                     preferencesRepository = UserPreferencesRepository(appContext)
                 )
             }
@@ -109,17 +170,6 @@ private fun VoxaChatbotApp() {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     var isSigningIn by remember { mutableStateOf(false) }
 
-    // Silent background auto-sign-in for returning Google users (never blocks AI chat)
-    LaunchedEffect(Unit) {
-        attemptAutoSignIn(
-            context = context,
-            credentialManager = credentialManager,
-            onAuthSuccess = { /* AuthStateListener updates ViewModel automatically */ },
-            onUnauthenticated = { /* Stay in instant full-screen chatbot */ },
-            scope = scope
-        )
-    }
-
     fun triggerGoogleSignIn() {
         if (isSigningIn) return
         isSigningIn = true
@@ -128,7 +178,7 @@ private fun VoxaChatbotApp() {
             credentialManager = credentialManager,
             onAuthSuccess = {
                 isSigningIn = false
-                viewModel.showStatusNotice("Signed in with Google! Your chats & personal details now sync to cloud.")
+                viewModel.showStatusNotice("Signed in with Google! Your chats & personal details sync to cloud.")
             },
             onAuthError = { msg ->
                 isSigningIn = false
@@ -246,9 +296,8 @@ private fun VoxaChatbotApp() {
                 onSignInWithGoogle = { triggerGoogleSignIn() },
                 onSignOut = {
                     scope.launch { drawerState.close() }
-                    signOutFromVoxa(credentialManager, scope) {
-                        viewModel.onSignedOutCleanup()
-                    }
+                    viewModel.onSignedOutCleanup()
+                    signOutFromVoxa(credentialManager, scope)
                 }
             )
         }
@@ -328,9 +377,8 @@ private fun VoxaChatbotApp() {
                         onDeleteMemory = viewModel::deleteMemory,
                         onTestPersonalKnowledge = viewModel::saveProfileAndTestInChat,
                         onSignOut = {
-                            signOutFromVoxa(credentialManager, scope) {
-                                viewModel.onSignedOutCleanup()
-                            }
+                            viewModel.onSignedOutCleanup()
+                            signOutFromVoxa(credentialManager, scope)
                         },
                         onDismissNotice = viewModel::dismissStatusNotice,
                         onDismissError = viewModel::dismissError

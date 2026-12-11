@@ -158,6 +158,7 @@ private data class CloudUserBundle(
 @OptIn(ExperimentalCoroutinesApi::class)
 class VoxaViewModel(
     private val appContext: Context,
+    private val currentUserId: String,
     private val profileRepository: PersonalProfileRepository,
     private val chatHistoryRepository: ChatHistoryRepository,
     private val customLlmRepository: CustomLlmRepository,
@@ -188,7 +189,11 @@ class VoxaViewModel(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000L),
         initialValue = Firebase.auth.currentUser.let {
-            AuthAccountInfo(uid = it?.uid, email = it?.email, displayName = it?.displayName)
+            AuthAccountInfo(
+                uid = it?.uid ?: currentUserId.takeIf { id -> id.isNotBlank() },
+                email = it?.email,
+                displayName = it?.displayName
+            )
         }
     )
 
@@ -240,7 +245,13 @@ class VoxaViewModel(
                         .filterIsInstance<FirebaseFirestoreException>()
                         .firstOrNull()
                     if (firestoreError == null && error is CancellationException) throw error
-                    Log.w(TAG, "Could not observe conversations", error)
+                    val root = firestoreError ?: error
+                    Log.w(TAG, "Could not observe conversations", root)
+                    _localState.update { state ->
+                        if (state.errorMessage == null && Firebase.auth.currentUser?.uid == uid) {
+                            state.copy(errorMessage = "Cloud chat sync issue: ${root.message ?: "Unable to load chat history."}")
+                        } else state
+                    }
                     emit(emptyList())
                 }
         }
@@ -257,7 +268,13 @@ class VoxaViewModel(
                         .filterIsInstance<FirebaseFirestoreException>()
                         .firstOrNull()
                     if (firestoreError == null && error is CancellationException) throw error
-                    Log.w(TAG, "Could not observe custom LLMs", error)
+                    val root = firestoreError ?: error
+                    Log.w(TAG, "Could not observe custom LLMs", root)
+                    _localState.update { state ->
+                        if (state.errorMessage == null && Firebase.auth.currentUser?.uid == uid) {
+                            state.copy(errorMessage = "Cloud LLM sync issue: ${root.message ?: "Unable to load custom LLMs."}")
+                        } else state
+                    }
                     emit(emptyList())
                 }
         }
@@ -1218,6 +1235,9 @@ class VoxaViewModel(
                 _localState.update { it.copy(activeConversationId = newId) }
             }.onFailure { e ->
                 Log.w(TAG, "Could not create Firestore conversation", e)
+                _localState.update {
+                    it.copy(errorMessage = "Couldn't save chat to cloud: ${e.localizedMessage ?: "Firestore error."}")
+                }
                 return
             }
         }
@@ -1231,7 +1251,9 @@ class VoxaViewModel(
             hasImageAttachment = hasImageAttachment,
             newMessageCount = priorCount + 1,
             updatedTitle = if (isFirstTurn) title else null
-        )
+        ).onFailure { e ->
+            Log.w(TAG, "Could not save user message to Firestore", e)
+        }
         chatHistoryRepository.appendMessage(
             conversationId = targetId,
             role = MessageRole.ASSISTANT,
@@ -1240,7 +1262,9 @@ class VoxaViewModel(
             isVoiceOrigin = isVoiceOrigin,
             hasImageAttachment = false,
             newMessageCount = priorCount + 2
-        )
+        ).onFailure { e ->
+            Log.w(TAG, "Could not save assistant reply to Firestore", e)
+        }
     }
 
     private fun upsertGuestConversation(
