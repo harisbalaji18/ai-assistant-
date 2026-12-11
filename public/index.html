@@ -1,0 +1,442 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#F7F9FC" />
+  <meta name="description" content="Voxa — Your personal AI assistant, Custom LLM Studio, and Android APK hub." />
+  <title>Voxa — Personal AI & Custom LLM Studio</title>
+  <link rel="icon" type="image/jpeg" href="/assets/voxa-icon.jpg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700;1,9..40,400&family=JetBrains+Mono:wght@400;500&family=Outfit:wght@500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Mobile Drawer Backdrop -->
+    <div id="sidebarBackdrop" class="sidebar-backdrop" hidden></div>
+
+    <!-- Navigation Sidebar -->
+    <aside id="sidebar" class="sidebar" aria-label="Workspace navigation">
+      <div class="sidebar-header">
+        <div class="brand-lockup">
+          <img src="/assets/voxa-icon.jpg" alt="Voxa logo" class="brand-icon" width="36" height="36" />
+          <div>
+            <div class="brand-name">Voxa</div>
+            <div class="brand-sub">Personal AI Studio</div>
+          </div>
+        </div>
+        <button id="closeSidebarBtn" class="icon-btn mobile-only" type="button" aria-label="Close sidebar">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+
+      <div class="sidebar-primary-actions">
+        <button id="newChatBtn" class="btn btn-primary full-width" type="button">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+          <span>New Chat</span>
+        </button>
+
+        <div class="nav-stack">
+          <button id="navStudioBtn" class="nav-item" type="button">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2L12 3z"/></svg>
+            <span>Create New LLM</span>
+          </button>
+          <button id="navMemoryBtn" class="nav-item" type="button">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 20c0-3.8 3.6-6 8-6s8 2.2 8 6"/></svg>
+            <span>About Me &amp; Memory</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Custom LLMs Section -->
+      <div class="sidebar-section">
+        <div class="section-heading-row">
+          <span class="section-label">My Custom LLMs</span>
+          <button id="quickCreateLlmBtn" class="text-link-btn" type="button">+ New</button>
+        </div>
+        <div id="sidebarLlmList" class="sidebar-list"></div>
+      </div>
+
+      <!-- Recent Chats Section -->
+      <div class="sidebar-section sidebar-chats-section">
+        <div class="section-heading-row">
+          <span class="section-label">Recent Chats</span>
+        </div>
+        <div class="search-wrap">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg>
+          <input id="chatSearchInput" type="search" placeholder="Search chats..." aria-label="Search recent chats" />
+        </div>
+        <div id="sidebarChatList" class="sidebar-list scrollable-list"></div>
+      </div>
+
+      <!-- Direct Android APK Download Card -->
+      <div class="sidebar-footer">
+        <div class="apk-card">
+          <div class="apk-card-top">
+            <div class="apk-badge">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="2" width="12" height="20" rx="2.5"/><path d="M12 18h.01"/></svg>
+            </div>
+            <div>
+              <div class="apk-title">Voxa for Android</div>
+              <div class="apk-meta">v1.1 APK &bull; 26.5 MB</div>
+            </div>
+          </div>
+          <div class="apk-card-actions">
+            <a href="/downloads/Voxa-v1.1.apk" download="Voxa-v1.1.apk" class="btn btn-tonal btn-sm apk-direct-btn">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              <span>Download APK</span>
+            </a>
+            <button id="openApkModalBtn" class="btn btn-ghost btn-sm" type="button">Guide</button>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <div class="main-area">
+      <!-- Top Header -->
+      <header class="topbar">
+        <div class="topbar-left">
+          <button id="openSidebarBtn" class="icon-btn mobile-only" type="button" aria-label="Open menu">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+          </button>
+
+          <div class="active-assistant-picker">
+            <label for="assistantSelect" class="sr-only">Active AI model or Custom LLM</label>
+            <select id="assistantSelect" class="pill-select" title="Switch active AI assistant"></select>
+
+            <label for="presetSelect" class="sr-only">Reasoning speed preset</label>
+            <select id="presetSelect" class="pill-select pill-select-subtle" title="Reasoning mode">
+              <option value="balanced">Balanced</option>
+              <option value="fast">Fast</option>
+              <option value="deep_think">Deep Think</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="topbar-right">
+          <button id="headerStudioBtn" class="btn btn-ghost btn-sm desktop-only" type="button">
+            <span>LLM Studio</span>
+          </button>
+          <button id="headerApkBtn" class="btn btn-outline btn-sm" type="button">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+            <span>Get Android App</span>
+          </button>
+        </div>
+      </header>
+
+      <!-- Vercel Setup Warning Banner (shown only if GEMINI_API_KEY is not set on server) -->
+      <div id="setupBanner" class="setup-banner" hidden>
+        <div class="setup-banner-inner">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+          <span id="setupBannerText">Add <code>GEMINI_API_KEY</code> in Vercel Project Settings &rarr; Environment Variables and redeploy to activate live AI responses.</span>
+        </div>
+      </div>
+
+      <!-- VIEW 1: CHAT -->
+      <main id="chatView" class="view view-chat">
+        <div id="chatScroll" class="chat-scroll">
+          <!-- Welcome Empty State -->
+          <section id="welcomeState" class="welcome-state">
+            <div class="welcome-badge">
+              <img src="/assets/voxa-icon.jpg" alt="" class="welcome-avatar" width="52" height="52" />
+            </div>
+            <h1 id="welcomeHeading" class="welcome-heading">Hello! How can Voxa help today?</h1>
+            <p id="welcomeSubtitle" class="welcome-subtitle">
+              Ask any question for structured data &amp; tables, switch to a Custom LLM you built, or personalize Voxa with your profile.
+            </p>
+            <div id="starterGrid" class="starter-grid"></div>
+          </section>
+
+          <!-- Message Feed -->
+          <div id="messageList" class="message-list" hidden></div>
+
+          <!-- Typing Indicator -->
+          <div id="thinkingIndicator" class="thinking-row" hidden>
+            <div class="ai-avatar-dot">V</div>
+            <div class="thinking-bubble">
+              <span class="dot"></span><span class="dot"></span><span class="dot"></span>
+              <span class="thinking-label">Voxa is thinking...</span>
+            </div>
+          </div>
+
+          <!-- Follow-up Chips -->
+          <div id="followUpRow" class="followup-row" hidden>
+            <button class="chip-btn" type="button" data-followup="Format the key facts above into a clean comparison data table.">Show as a data table</button>
+            <button class="chip-btn" type="button" data-followup="Give me the most important numbers, dates, and takeaways in bullet points.">Key facts &amp; numbers</button>
+            <button class="chip-btn" type="button" data-followup="Explain that in simpler, beginner-friendly terms.">Simplify</button>
+            <button class="chip-btn" type="button" data-followup="Turn this into a practical step-by-step action plan I can follow today.">Action steps</button>
+          </div>
+        </div>
+
+        <!-- Floating Composer -->
+        <div class="composer-shell">
+          <div id="imagePreviewBar" class="image-preview-bar" hidden>
+            <img id="imagePreviewThumb" src="" alt="Attached image preview" class="image-preview-thumb" />
+            <div class="image-preview-info">
+              <span id="imagePreviewName" class="image-preview-name">Attached photo</span>
+              <span class="image-preview-hint">Ready to analyze with your message</span>
+            </div>
+            <button id="removeImageBtn" class="icon-btn" type="button" aria-label="Remove attached image">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+            </button>
+          </div>
+
+          <form id="chatForm" class="composer-capsule">
+            <input id="imageFileInput" type="file" accept="image/jpeg,image/png,image/webp" hidden />
+            <button id="attachImageBtn" class="icon-btn" type="button" title="Attach image" aria-label="Attach photo">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>
+            </button>
+
+            <textarea id="chatInput" rows="1" placeholder="Ask Voxa anything, request data tables, or attach a photo..." aria-label="Message Voxa"></textarea>
+
+            <button id="voiceBtn" class="icon-btn" type="button" title="Voice input" aria-label="Start voice dictation">
+              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="22"/></svg>
+            </button>
+
+            <button id="sendBtn" class="send-btn" type="submit" aria-label="Send message">
+              <svg id="sendIcon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+              <svg id="stopIcon" viewBox="0 0 24 24" width="16" height="16" fill="currentColor" hidden><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
+            </button>
+          </form>
+          <p class="composer-footnote">Voxa Web &bull; Powered by Gemini &bull; Personal details &amp; Custom LLMs stay saved in your browser</p>
+        </div>
+      </main>
+
+      <!-- VIEW 2: CUSTOM LLM STUDIO -->
+      <main id="studioView" class="view view-page" hidden>
+        <div class="page-container">
+          <div class="page-header">
+            <div>
+              <h1 class="page-title">Custom LLM Studio</h1>
+              <p class="page-subtitle">Build specialized AI assistants with custom instructions, your own knowledge data, output styles, and creativity tuning.</p>
+            </div>
+            <button id="studioBackBtn" class="btn btn-outline btn-sm" type="button">Back to Chat</button>
+          </div>
+
+          <!-- AI Auto-Build Card -->
+          <section class="card accent-card">
+            <div class="card-header-row">
+              <div>
+                <h2 class="card-title">AI Auto-Build New LLM</h2>
+                <p class="card-desc">Describe what you want in plain words and Voxa will automatically design its instructions, starter knowledge, and prompts.</p>
+              </div>
+            </div>
+            <div class="autobuild-row">
+              <input id="autoBuildInput" type="text" class="text-input" placeholder="e.g. Fitness &amp; Nutrition Coach with daily macro tables and workout plans" />
+              <button id="autoBuildBtn" class="btn btn-primary" type="button">
+                <span>Auto-Generate</span>
+              </button>
+            </div>
+            <div class="template-row">
+              <span class="template-label">Or start from a template:</span>
+              <button class="chip-btn" type="button" data-template="data_analyst">Data Analyst</button>
+              <button class="chip-btn" type="button" data-template="study_tutor">Study Tutor</button>
+              <button class="chip-btn" type="button" data-template="code_architect">Code Architect</button>
+            </div>
+          </section>
+
+          <!-- Editor Form -->
+          <section class="card">
+            <div class="card-header-row">
+              <h2 id="llmFormTitle" class="card-title">Create New Custom LLM</h2>
+              <button id="resetLlmFormBtn" class="btn btn-ghost btn-sm" type="button">Clear Form</button>
+            </div>
+
+            <form id="llmForm" class="form-grid">
+              <input id="llmEditId" type="hidden" />
+
+              <div class="field-group two-col">
+                <label class="field">
+                  <span>Assistant Name *</span>
+                  <input id="llmNameInput" type="text" class="text-input" required maxlength="60" placeholder="e.g. Market Research Pro" />
+                </label>
+                <label class="field">
+                  <span>Short Tagline</span>
+                  <input id="llmTaglineInput" type="text" class="text-input" maxlength="140" placeholder="e.g. Turns complex topics into structured tables" />
+                </label>
+              </div>
+
+              <label class="field">
+                <span>System Instructions (Role, Rules &amp; Expertise) *</span>
+                <textarea id="llmInstructionsInput" rows="4" class="text-area" required placeholder="Define how this LLM thinks, formats data, and responds..."></textarea>
+              </label>
+
+              <label class="field">
+                <span>Custom Knowledge Data (Your Notes, Facts, Products, or Reference Text)</span>
+                <textarea id="llmKnowledgeInput" rows="4" class="text-area" placeholder="Paste any custom facts, pricing tables, study notes, or personal specs this LLM should always know..."></textarea>
+              </label>
+
+              <div class="field-group three-col">
+                <label class="field">
+                  <span>Output Style</span>
+                  <select id="llmOutputStyleInput" class="text-input">
+                    <option value="balanced">Balanced</option>
+                    <option value="data_tables">Data Tables First</option>
+                    <option value="concise">Concise Bullet Points</option>
+                    <option value="step_by_step">Step-by-Step Guide</option>
+                  </select>
+                </label>
+
+                <label class="field">
+                  <span>Reasoning Mode</span>
+                  <select id="llmPresetInput" class="text-input">
+                    <option value="balanced">Balanced</option>
+                    <option value="fast">Fast</option>
+                    <option value="deep_think">Deep Think</option>
+                  </select>
+                </label>
+
+                <label class="field">
+                  <span>Creativity: <strong id="llmTempLabel">0.7</strong></span>
+                  <input id="llmTempInput" type="range" min="0.1" max="1.2" step="0.1" value="0.7" class="range-input" />
+                </label>
+              </div>
+
+              <label class="field">
+                <span>Starter Prompts (one per line)</span>
+                <textarea id="llmPromptsInput" rows="3" class="text-area" placeholder="Compare top 5 options in a data table&#10;Summarize the key risks and numbers&#10;Create a 7-day execution checklist"></textarea>
+              </label>
+
+              <div class="form-actions">
+                <button id="saveLlmBtn" class="btn btn-primary" type="submit">Save &amp; Start Chatting</button>
+              </div>
+            </form>
+          </section>
+
+          <!-- Saved Custom LLMs -->
+          <section class="card">
+            <h2 class="card-title">Your Saved Custom LLMs</h2>
+            <div id="studioLlmCards" class="llm-cards-grid"></div>
+          </section>
+        </div>
+      </main>
+
+      <!-- VIEW 3: ABOUT ME & PERSONAL MEMORY -->
+      <main id="memoryView" class="view view-page" hidden>
+        <div class="page-container">
+          <div class="page-header">
+            <div>
+              <h1 class="page-title">About Me &amp; Personal Memory</h1>
+              <p class="page-subtitle">Teach Voxa your complete details so every conversation and custom LLM tailors answers specifically for you.</p>
+            </div>
+            <button id="memoryBackBtn" class="btn btn-outline btn-sm" type="button">Back to Chat</button>
+          </div>
+
+          <section class="card">
+            <h2 class="card-title">Personal Profile</h2>
+            <form id="profileForm" class="form-grid">
+              <div class="field-group two-col">
+                <label class="field">
+                  <span>Your Name</span>
+                  <input id="profName" type="text" class="text-input" placeholder="e.g. Alex" />
+                </label>
+                <label class="field">
+                  <span>Role / Profession</span>
+                  <input id="profRole" type="text" class="text-input" placeholder="e.g. Software Developer / Student" />
+                </label>
+              </div>
+
+              <div class="field-group two-col">
+                <label class="field">
+                  <span>City / Timezone</span>
+                  <input id="profLocation" type="text" class="text-input" placeholder="e.g. Bengaluru, IST" />
+                </label>
+                <label class="field">
+                  <span>Preferred Answer Style</span>
+                  <input id="profStyle" type="text" class="text-input" placeholder="e.g. Direct, practical, with data tables" />
+                </label>
+              </div>
+
+              <label class="field">
+                <span>Current Goals &amp; Focus Areas</span>
+                <textarea id="profGoals" rows="3" class="text-area" placeholder="e.g. Launch my mobile app, improve fitness routine, learn system design"></textarea>
+              </label>
+
+              <label class="field">
+                <span>Complete Details &amp; Preferences (Schedule, Skills, Interests, Notes)</span>
+                <textarea id="profDetails" rows="4" class="text-area" placeholder="Add anything else you want Voxa to remember about you..."></textarea>
+              </label>
+
+              <div class="form-actions">
+                <button class="btn btn-primary" type="submit">Save Profile</button>
+              </div>
+            </form>
+          </section>
+
+          <section class="card">
+            <h2 class="card-title">Memory Vault</h2>
+            <p class="card-desc">Quick personal facts automatically shared with Voxa in every chat.</p>
+            <form id="memoryAddForm" class="autobuild-row">
+              <input id="memoryFactInput" type="text" class="text-input" placeholder="Add a fact, e.g. I prefer vegetarian high-protein meal plans" />
+              <button class="btn btn-primary" type="submit">Add Fact</button>
+            </form>
+            <div id="memoryVaultList" class="memory-list"></div>
+          </section>
+
+          <section class="card">
+            <h2 class="card-title">Backup &amp; Restore</h2>
+            <p class="card-desc">Export your profile, memory vault, custom LLMs, and chats as a JSON file, or restore a previous backup.</p>
+            <div class="form-actions">
+              <button id="exportDataBtn" class="btn btn-outline" type="button">Export Backup (.json)</button>
+              <label class="btn btn-tonal file-btn">
+                <span>Import Backup</span>
+                <input id="importDataInput" type="file" accept="application/json" hidden />
+              </label>
+            </div>
+          </section>
+        </div>
+      </main>
+    </div>
+  </div>
+
+  <!-- Android APK Download Modal -->
+  <div id="apkModal" class="modal-overlay" hidden role="dialog" aria-modal="true" aria-labelledby="apkModalTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div class="brand-lockup">
+          <img src="/assets/voxa-icon.jpg" alt="Voxa icon" class="brand-icon" width="44" height="44" />
+          <div>
+            <h2 id="apkModalTitle" class="modal-title">Download Voxa for Android</h2>
+            <p class="modal-subtitle">Version 1.1 &bull; 26.5 MB &bull; Android 7.0+</p>
+          </div>
+        </div>
+        <button id="closeApkModalBtn" class="icon-btn" type="button" aria-label="Close download modal">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+
+      <p class="modal-body-text">
+        Install the native Voxa Android app directly on your phone for full voice mode, Gemini AI, Custom LLM Studio, and optional Google Sign-In cloud sync.
+      </p>
+
+      <a id="modalApkDownloadLink" href="/downloads/Voxa-v1.1.apk" download="Voxa-v1.1.apk" class="btn btn-primary full-width modal-download-btn">
+        <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+        <span>Download Voxa-v1.1.apk (26.5 MB)</span>
+      </a>
+
+      <div class="install-steps">
+        <div class="install-step">
+          <span class="step-num">1</span>
+          <div><strong>Download the APK</strong> using the button above directly on your Android phone.</div>
+        </div>
+        <div class="install-step">
+          <span class="step-num">2</span>
+          <div><strong>Open the file</strong> from your browser downloads or Android Files app.</div>
+        </div>
+        <div class="install-step">
+          <span class="step-num">3</span>
+          <div><strong>Tap Install</strong> (if prompted, enable <em>Allow from this source</em> for your browser).</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Notification -->
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+  <script src="/app.js" defer></script>
+</body>
+</html>

@@ -113,8 +113,14 @@ class VoiceController(
     }
 
     fun setSpeechRate(rate: Float) {
-        currentSpeechRate = rate.coerceIn(0.75f, 1.5f)
-        textToSpeech?.setSpeechRate(currentSpeechRate)
+        val clamped = rate.coerceIn(0.75f, 1.5f)
+        if (clamped == currentSpeechRate) return
+        currentSpeechRate = clamped
+        try {
+            textToSpeech?.setSpeechRate(currentSpeechRate)
+        } catch (e: Exception) {
+            Log.w(TAG, "setSpeechRate error", e)
+        }
     }
 
     fun startListening() {
