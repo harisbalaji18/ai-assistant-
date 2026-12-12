@@ -1,5 +1,6 @@
 package com.example.ai
 
+import android.content.Context
 import android.graphics.Bitmap
 import android.util.Log
 import com.example.model.AiModelPreset
@@ -26,6 +27,7 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 
 private const val TAG = "VoxaAiRepository"
@@ -48,7 +50,13 @@ private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
     "deadline exceeded"
 )
 
-class VoxaAiRepository {
+class VoxaAiRepository(
+    appContext: Context
+) {
+    private val appContext: Context = appContext.applicationContext ?: appContext
+
+    @Volatile
+    private var appCheckReadyThisSession: Boolean = false
 
     private var cachedSignature: String? = null
     private var cachedPrimary: GenerativeModel? = null
@@ -233,6 +241,60 @@ class VoxaAiRepository {
         return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback) }
     }
 
+    private suspend fun <T> runWithAppCheckRecovery(block: suspend () -> T): T {
+        if (!appCheckReadyThisSession) {
+            val initialResult = withTimeoutOrNull(10_000L) {
+                ensureAppCheckTokenReady(appContext, forceRefresh = false)
+            }
+            if (initialResult?.isSuccess == true) {
+                appCheckReadyThisSession = true
+            } else {
+                val refreshed = withTimeoutOrNull(10_000L) {
+                    ensureAppCheckTokenReady(appContext, forceRefresh = true)
+                }
+                if (refreshed?.isSuccess == true) {
+                    appCheckReadyThisSession = true
+                }
+            }
+        }
+
+        return try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (!isAppCheckError(e)) {
+                throw e
+            }
+            appCheckReadyThisSession = false
+            Log.w(TAG, "Gemini rejected App Check token; clearing cache and retrying once with fresh attestation.", e)
+            val refreshResult = withTimeoutOrNull(12_000L) {
+                ensureAppCheckTokenReady(appContext, forceRefresh = true)
+            }
+            if (refreshResult?.isSuccess == true) {
+                appCheckReadyThisSession = true
+                try {
+                    block()
+                } catch (retryError: CancellationException) {
+                    throw retryError
+                } catch (retryError: Exception) {
+                    if (isAppCheckError(retryError)) {
+                        throw IllegalStateException(
+                            buildAppCheckDiagnosticMessage(retryError, null),
+                            retryError
+                        )
+                    }
+                    throw retryError
+                }
+            } else {
+                throw IllegalStateException(
+                    buildAppCheckDiagnosticMessage(e, refreshResult?.exceptionOrNull()),
+                    e
+                )
+            }
+        }
+    }
+
     private fun buildSanitizedHistory(historyMessages: List<ChatMessage>): List<Content> {
         val cleaned = mutableListOf<Pair<String, String>>()
         for (msg in historyMessages) {
@@ -296,23 +358,25 @@ class VoxaAiRepository {
             text(effectivePrompt)
         }
 
-        return runWithFallback(primary, fallback) { model ->
-            onResetStream()
-            val accumulated = StringBuilder()
-            val stream = if (sdkHistory.isEmpty()) {
-                model.generateContentStream(userTurnContent)
-            } else {
-                val chat = model.startChat(history = sdkHistory)
-                chat.sendMessageStream(userTurnContent)
-            }
-            stream.collect { chunk ->
-                val delta = chunk.text
-                if (!delta.isNullOrEmpty()) {
-                    accumulated.append(delta)
-                    onTokenAccumulated(accumulated.toString())
+        return runWithAppCheckRecovery {
+            runWithFallback(primary, fallback) { model ->
+                onResetStream()
+                val accumulated = StringBuilder()
+                val stream = if (sdkHistory.isEmpty()) {
+                    model.generateContentStream(userTurnContent)
+                } else {
+                    val chat = model.startChat(history = sdkHistory)
+                    chat.sendMessageStream(userTurnContent)
                 }
+                stream.collect { chunk ->
+                    val delta = chunk.text
+                    if (!delta.isNullOrEmpty()) {
+                        accumulated.append(delta)
+                        onTokenAccumulated(accumulated.toString())
+                    }
+                }
+                accumulated.toString().trim()
             }
-            accumulated.toString().trim()
         }
     }
 
@@ -320,15 +384,17 @@ class VoxaAiRepository {
         val prompt = "Design a complete, practical custom LLM assistant for this request: \"$ideaPrompt\". " +
             "Provide sharp systemInstructions so whenever the user asks a question, it gives structured, accurate data and practical guidance."
 
-        val rawJson = runWithFallback(primaryBlueprintModel, fallbackBlueprintModel) { model ->
-            val buffer = StringBuilder()
-            model.generateContentStream(prompt).collect { chunk ->
-                val delta = chunk.text
-                if (!delta.isNullOrEmpty()) {
-                    buffer.append(delta)
+        val rawJson = runWithAppCheckRecovery {
+            runWithFallback(primaryBlueprintModel, fallbackBlueprintModel) { model ->
+                val buffer = StringBuilder()
+                model.generateContentStream(prompt).collect { chunk ->
+                    val delta = chunk.text
+                    if (!delta.isNullOrEmpty()) {
+                        buffer.append(delta)
+                    }
                 }
+                buffer.toString()
             }
-            buffer.toString()
         }
 
         if (rawJson.isBlank()) {

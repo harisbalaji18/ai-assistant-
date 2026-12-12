@@ -153,7 +153,7 @@ class VoxaViewModel(
     private val preferencesRepository: UserPreferencesRepository
 ) : ViewModel() {
 
-    private val aiRepository = VoxaAiRepository()
+    private val aiRepository = VoxaAiRepository(appContext.applicationContext)
 
     private val voiceController = VoiceController(
         context = appContext.applicationContext,
