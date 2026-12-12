@@ -28,7 +28,6 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.AlertDialog
@@ -71,10 +70,7 @@ fun ProfileScreen(
     uiState: VoxaUiState,
     userEmail: String?,
     defaultDisplayName: String?,
-    isSignedIn: Boolean,
-    isSigningIn: Boolean,
     onBackToChat: () -> Unit,
-    onSignInWithGoogle: () -> Unit,
     onSaveProfile: (UserProfile) -> Unit,
     onAddMemory: (String, String, MemoryCategory, Boolean) -> Unit,
     onUpdateMemory: (String, String, String, MemoryCategory, Boolean) -> Unit,
@@ -179,41 +175,17 @@ fun ProfileScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    if (isSignedIn) {
-                        TextButton(
-                            onClick = onSignOut,
-                            modifier = Modifier.testTag("sign_out_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.Logout,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(Modifier.width(4.dp))
-                            Text(stringResource(R.string.profile_sign_out))
-                        }
-                    } else {
-                        FilledTonalButton(
-                            onClick = onSignInWithGoogle,
-                            enabled = !isSigningIn,
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.testTag("profile_sign_in_button")
-                        ) {
-                            if (isSigningIn) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(16.dp),
-                                    strokeWidth = 2.dp
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Filled.Lock,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text("Sync")
-                            }
-                        }
+                    TextButton(
+                        onClick = onSignOut,
+                        modifier = Modifier.testTag("sign_out_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.Logout,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(stringResource(R.string.profile_sign_out))
                     }
                 }
             }

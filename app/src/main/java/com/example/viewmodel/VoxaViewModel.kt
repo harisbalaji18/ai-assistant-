@@ -65,9 +65,7 @@ data class AuthAccountInfo(
     val uid: String? = null,
     val email: String? = null,
     val displayName: String? = null
-) {
-    val isSignedIn: Boolean get() = !uid.isNullOrBlank()
-}
+)
 
 private data class LocalSessionState(
     val activeDestination: AppDestination = AppDestination.CHAT,
@@ -119,8 +117,6 @@ data class VoxaUiState(
     val profileState: CloudDataState<UserProfile?> = CloudDataState.Loading,
     val memoriesState: CloudDataState<List<PersonalMemory>> = CloudDataState.Loading
 ) {
-    val isSignedIn: Boolean get() = authAccount.isSignedIn
-
     val activeCustomLlm: CustomLlmConfig?
         get() = customLlms.firstOrNull { it.id == activeCustomLlmId }
 

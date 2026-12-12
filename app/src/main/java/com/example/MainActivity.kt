@@ -48,7 +48,6 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.ai.configureAppCheck
-import com.example.auth.onGoogleSignInClicked
 import com.example.auth.signOutFromVoxa
 import com.example.data.ChatHistoryRepository
 import com.example.data.CustomLlmRepository
@@ -173,28 +172,6 @@ private fun VoxaAuthenticatedApp(
     )
 
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-    var isSigningIn by remember { mutableStateOf(false) }
-
-    fun triggerGoogleSignIn() {
-        if (isSigningIn) return
-        isSigningIn = true
-        onGoogleSignInClicked(
-            context = context,
-            credentialManager = credentialManager,
-            onAuthSuccess = {
-                isSigningIn = false
-                viewModel.showStatusNotice("Signed in with Google! Your chats & personal details sync to cloud.")
-            },
-            onAuthError = { msg ->
-                isSigningIn = false
-                viewModel.showStatusNotice(msg)
-            },
-            scope = scope,
-            onAuthCancelled = {
-                isSigningIn = false
-            }
-        )
-    }
 
     // Zero-permission Android Photo Picker (Play Policy compliant)
     val photoPickerLauncher = rememberLauncherForActivityResult(
@@ -299,8 +276,6 @@ private fun VoxaAuthenticatedApp(
                 memoryCount = uiState.memories.size,
                 userDisplayName = drawerDisplayName,
                 userEmail = uiState.authAccount.email,
-                isSignedIn = uiState.isSignedIn,
-                isSigningIn = isSigningIn,
                 onNewChat = {
                     viewModel.startNewChat()
                     scope.launch { drawerState.close() }
@@ -326,7 +301,6 @@ private fun VoxaAuthenticatedApp(
                     viewModel.selectDestination(AppDestination.PROFILE)
                     scope.launch { drawerState.close() }
                 },
-                onSignInWithGoogle = { triggerGoogleSignIn() },
                 onSignOut = {
                     scope.launch { drawerState.close() }
                     viewModel.onSignedOutCleanup()
@@ -401,10 +375,7 @@ private fun VoxaAuthenticatedApp(
                         uiState = uiState,
                         userEmail = uiState.authAccount.email,
                         defaultDisplayName = uiState.authAccount.displayName,
-                        isSignedIn = uiState.isSignedIn,
-                        isSigningIn = isSigningIn,
                         onBackToChat = { viewModel.selectDestination(AppDestination.CHAT) },
-                        onSignInWithGoogle = ::triggerGoogleSignIn,
                         onSaveProfile = viewModel::saveUserProfile,
                         onAddMemory = viewModel::addMemory,
                         onUpdateMemory = viewModel::updateMemory,
