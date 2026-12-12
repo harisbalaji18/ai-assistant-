@@ -9,6 +9,18 @@
       "maxDuration": 30
     }
   },
+  "redirects": [
+    {
+      "source": "/downloads/Voxa-v1.1.apk",
+      "destination": "/downloads/Voxa-v1.3.apk",
+      "permanent": false
+    },
+    {
+      "source": "/downloads/Voxa-v1.2.apk",
+      "destination": "/downloads/Voxa-v1.3.apk",
+      "permanent": false
+    }
+  ],
   "headers": [
     {
       "source": "/downloads/(.*)\\.apk",
@@ -19,7 +31,7 @@
         },
         {
           "key": "Content-Disposition",
-          "value": "attachment; filename=\"Voxa-v1.1.apk\""
+          "value": "attachment; filename=\"Voxa-v1.3.apk\""
         },
         {
           "key": "Cache-Control",
