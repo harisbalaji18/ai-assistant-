@@ -228,7 +228,7 @@ fun AuthScreen(
                         )
                         Spacer(Modifier.width(10.dp))
                         Text(
-                            text = "Sign in with Google",
+                            text = stringResource(R.string.auth_sign_in_google),
                             style = MaterialTheme.typography.labelLarge
                         )
                     }

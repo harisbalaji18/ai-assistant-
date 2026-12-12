@@ -2,17 +2,9 @@
     <string name="app_name">Voxa</string>
     <string name="nav_chat">Chat</string>
     <string name="nav_voice">Voice</string>
-    <string name="nav_profile">About Me</string>
 
-    <string name="auth_kicker">PERSONAL TEXT &amp; VOICE AI</string>
-    <string name="auth_headline">Meet Voxa, an assistant built around you.</string>
-    <string name="auth_body">Sign in with Google to privately store your personal details, routine, goals, and custom memories across sessions.</string>
     <string name="auth_sign_in_google">Sign in with Google</string>
-    <string name="auth_feature_voice">Natural text &amp; hands-free voice chat</string>
-    <string name="auth_feature_memory">Private cloud vault for your complete personal details</string>
 
-    <string name="chat_title">Voxa</string>
-    <string name="chat_subtitle">Your personal text &amp; voice assistant</string>
     <string name="chat_input_placeholder">Ask Voxa…</string>
     <string name="chat_photo_placeholder">Ask about this photo…</string>
     <string name="chat_gemini_prompt_subhead">How can I help you today?</string>
@@ -33,8 +25,6 @@
     <string name="drawer_no_matches">No chats match your search.</string>
     <string name="drawer_delete_chat">Delete conversation</string>
     <string name="chat_listening_placeholder">Listening… speak naturally</string>
-    <string name="chat_welcome_headline">What shall we tackle together?</string>
-    <string name="chat_welcome_body">Switch between text and hands-free voice anytime. Pick a mode above to tailor how I think and respond.</string>
     <string name="chat_new_session">New chat</string>
     <string name="chat_auto_speak_on">Auto-speak on</string>
     <string name="chat_auto_speak_off">Auto-speak off</string>
@@ -49,10 +39,8 @@
     <string name="chat_send_cd">Send message</string>
     <string name="chat_mic_cd">Speak with microphone</string>
     <string name="chat_stop_mic_cd">Stop listening</string>
-    <string name="chat_avatar_cd">Voxa light glass orb emblem</string>
 
     <string name="voice_title">Voice Studio</string>
-    <string name="voice_subtitle">Hands-free personal assistant</string>
     <string name="voice_state_idle">Tap the mic or pick a voice prompt below</string>
     <string name="voice_state_listening">Listening to you…</string>
     <string name="voice_state_thinking">Crafting your response…</string>

@@ -82,7 +82,7 @@ class CustomLlmRepository(private val db: FirebaseFirestore) {
                 .take(6)
 
             val collection = db.collection("users").document(uid).collection("custom_llms")
-            val existingId = draft.id?.takeIf { it.isNotBlank() && !it.startsWith("local_") }
+            val existingId = draft.id?.takeIf { it.isNotBlank() }
             val docRef = if (existingId != null) collection.document(existingId) else collection.document()
             docPath = docRef.path
 
