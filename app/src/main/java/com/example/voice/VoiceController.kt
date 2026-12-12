@@ -57,15 +57,15 @@ class VoiceController(
         try {
             textToSpeech = TextToSpeech(context.applicationContext) { status ->
                 if (status == TextToSpeech.SUCCESS) {
-                    val tts = textToSpeech
-                    val langResult = tts?.setLanguage(Locale.getDefault())
+                    val tts = textToSpeech ?: return@TextToSpeech
+                    val langResult = tts.setLanguage(Locale.getDefault())
                     if (langResult == TextToSpeech.LANG_MISSING_DATA ||
                         langResult == TextToSpeech.LANG_NOT_SUPPORTED
                     ) {
-                        tts?.setLanguage(Locale.US)
+                        tts.setLanguage(Locale.US)
                     }
-                    tts?.setSpeechRate(currentSpeechRate)
-                    tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    tts.setSpeechRate(currentSpeechRate)
+                    tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                         override fun onStart(utteranceId: String?) {
                             _state.value = _state.value.copy(isSpeaking = true)
                         }
