@@ -3,7 +3,16 @@ name: Build Android APK
 on:
   push:
     branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
   workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build-debug-apk:
@@ -30,19 +39,30 @@ jobs:
               sudo mkdir -p "$SDK_DIR"
               sudo chown -R "$(id -u):$(id -g)" "$SDK_DIR"
             }
-          elif [ ! -w "$SDK_DIR" ] && command -v sudo >/dev/null 2>&1; then
+          elif command -v sudo >/dev/null 2>&1; then
+            # Ensure both the SDK root and preinstalled subdirectories (cmdline-tools, licenses, platforms) are writable
             sudo chown -R "$(id -u):$(id -g)" "$SDK_DIR"
           fi
 
+          # Pick the highest Pkg.Revision sdkmanager across all cmdline-tools subdirectories
+          # (upgrading cmdline-tools;latest while running from latest installs into latest-2)
           find_sdkmanager() {
-            if [ -x "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" ]; then
-              echo "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager"
-              return 0
-            fi
-            local found
-            found="$(find "$SDK_DIR/cmdline-tools" -maxdepth 3 -type f -name sdkmanager 2>/dev/null | sort -V | tail -n 1 || true)"
-            if [ -n "$found" ] && [ -x "$found" ]; then
-              echo "$found"
+            local best_bin=""
+            local best_rev=""
+            local candidate dir rev
+            while IFS= read -r candidate; do
+              [ -x "$candidate" ] || continue
+              dir="$(dirname "$(dirname "$candidate")")"
+              rev="$(grep -E '^Pkg\.Revision=' "$dir/source.properties" 2>/dev/null | head -n 1 | cut -d= -f2- | tr -d '\r' || true)"
+              [ -n "$rev" ] || rev="0.0"
+              if [ -z "$best_bin" ] || [ "$(printf '%s\n%s\n' "$best_rev" "$rev" | sort -V | tail -n 1)" = "$rev" ]; then
+                best_rev="$rev"
+                best_bin="$candidate"
+              fi
+            done < <(find "$SDK_DIR/cmdline-tools" -maxdepth 3 -type f -name sdkmanager 2>/dev/null | sort -V || true)
+
+            if [ -n "$best_bin" ]; then
+              echo "$best_bin"
               return 0
             fi
             command -v sdkmanager 2>/dev/null || true
@@ -59,44 +79,74 @@ jobs:
             unzip -q /tmp/cmdline-tools.zip -d /tmp/cmdline-tools-extract
             mv /tmp/cmdline-tools-extract/cmdline-tools "$SDK_DIR/cmdline-tools/latest"
             rm -rf /tmp/cmdline-tools.zip /tmp/cmdline-tools-extract
-            SDKMANAGER="$SDK_DIR/cmdline-tools/latest/bin/sdkmanager"
+            SDKMANAGER="$(find_sdkmanager)"
+          fi
+
+          if [ -z "$SDKMANAGER" ]; then
+            echo "ERROR: sdkmanager could not be located in $SDK_DIR" >&2
+            exit 1
           fi
 
           accept_licenses() {
-            ( set +o pipefail; yes | "$SDKMANAGER" --sdk_root="$SDK_DIR" --licenses >/dev/null 2>&1 ) || true
+            local rc=0
+            set +o pipefail
+            yes | "$SDKMANAGER" --sdk_root="$SDK_DIR" --licenses >/tmp/sdk-licenses.log 2>&1 || rc=$?
+            set -o pipefail
+            if [ "$rc" -ne 0 ]; then
+              echo "WARNING: sdkmanager --licenses exited with status $rc:" >&2
+              tail -n 30 /tmp/sdk-licenses.log >&2 || true
+            fi
           }
 
           install_with_retry() {
             local attempt=1
             local max_attempts=3
+            local rc
             while [ "$attempt" -le "$max_attempts" ]; do
-              if "$SDKMANAGER" --sdk_root="$SDK_DIR" --install "$@"; then
+              rc=0
+              set +o pipefail
+              yes | "$SDKMANAGER" --sdk_root="$SDK_DIR" --install "$@" || rc=$?
+              set -o pipefail
+              if [ "$rc" -eq 0 ]; then
                 return 0
               fi
-              echo "sdkmanager install attempt $attempt/$max_attempts failed; retrying in 5s..."
+              echo "sdkmanager install attempt $attempt/$max_attempts failed (exit $rc) for: $*" >&2
               sleep 5
               attempt=$((attempt + 1))
             done
             return 1
           }
 
-          # Upgrade cmdline-tools first so minor API level packages (e.g. android-36.1) are recognized
+          # Upgrade cmdline-tools first so minor API level packages (e.g. platforms;android-36.1) are recognized
           accept_licenses
-          install_with_retry "cmdline-tools;latest" || true
-          SDKMANAGER="$(find_sdkmanager)"
-          if [ -z "$SDKMANAGER" ]; then
-            echo "ERROR: sdkmanager could not be located in $SDK_DIR" >&2
-            exit 1
+          if ! install_with_retry "cmdline-tools;latest"; then
+            echo "WARNING: cmdline-tools;latest upgrade failed; continuing with $SDKMANAGER" >&2
           fi
+          SDKMANAGER="$(find_sdkmanager)"
+          echo "Using sdkmanager: $SDKMANAGER"
 
-          # Re-accept licenses after cmdline-tools update, then install required SDK components
+          # Accept any updated licenses, then install each required SDK package
           accept_licenses
-          install_with_retry \
+          for pkg in \
             "platform-tools" \
             "platforms;android-36" \
             "platforms;android-36.1" \
-            "build-tools;36.0.0"
+            "build-tools;36.0.0"; do
+            install_with_retry "$pkg"
+          done
           accept_licenses
+
+          # Fail fast if required SDK files are not actually present on disk
+          for required_path in \
+            "$SDK_DIR/platforms/android-36/android.jar" \
+            "$SDK_DIR/platforms/android-36.1/android.jar" \
+            "$SDK_DIR/build-tools/36.0.0"; do
+            if [ ! -e "$required_path" ]; then
+              echo "ERROR: Required Android SDK artifact missing: $required_path" >&2
+              "$SDKMANAGER" --sdk_root="$SDK_DIR" --list_installed >&2 || true
+              exit 1
+            fi
+          done
 
           # Export verified SDK paths for Gradle and subsequent steps
           echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
@@ -107,51 +157,79 @@ jobs:
           echo "Verified installed Android SDK packages:"
           "$SDKMANAGER" --sdk_root="$SDK_DIR" --list_installed | grep -E "cmdline-tools|platform-tools|platforms;android-36|build-tools;36" || true
 
-      - name: Prepare debug keystore for CI build
+      - name: Prepare and verify debug keystore
         shell: bash
         run: |
           set -euo pipefail
-          if [ -s debug.keystore.base64 ]; then
-            if ! tr -d '[:space:]' < debug.keystore.base64 | base64 -d > debug.keystore; then
-              rm -f debug.keystore
-            fi
+
+          if [ ! -s debug.keystore.base64 ]; then
+            echo "ERROR: debug.keystore.base64 is missing or empty. Refusing to generate an unmatched signing key." >&2
+            exit 1
           fi
 
-          if [ ! -s debug.keystore ] || ! keytool -list -keystore debug.keystore -alias androiddebugkey -storepass android >/dev/null 2>&1; then
-            echo "Generating fresh CI debug.keystore..."
-            rm -f debug.keystore
-            keytool -genkeypair -noprompt \
-              -keystore debug.keystore \
-              -storetype PKCS12 \
-              -storepass android \
-              -alias androiddebugkey \
-              -keypass android \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
+          tr -d '[:space:]' < debug.keystore.base64 | base64 -d > debug.keystore
+
+          KEYTOOL_OUT="$(keytool -list -v -keystore debug.keystore -alias androiddebugkey -storepass android 2>&1)" || {
+            echo "ERROR: Decoded debug.keystore failed verification:" >&2
+            echo "$KEYTOOL_OUT" >&2
+            exit 1
+          }
+
+          ACTUAL_SHA1="$(printf '%s\n' "$KEYTOOL_OUT" | awk '/SHA1:/ { gsub(/:/, "", $2); print tolower($2); exit }')"
+          EXPECTED_SHA1="$(grep -oE '"certificate_hash"[[:space:]]*:[[:space:]]*"[0-9a-fA-F]+"' app/google-services.json | head -n 1 | sed -E 's/.*"([0-9a-fA-F]+)"/\1/' | tr '[:upper:]' '[:lower:]')"
+
+          if [ -z "$ACTUAL_SHA1" ]; then
+            echo "ERROR: Could not extract SHA-1 fingerprint from debug.keystore." >&2
+            echo "$KEYTOOL_OUT" >&2
+            exit 1
           fi
 
-          keytool -list -keystore debug.keystore -alias androiddebugkey -storepass android
+          if [ -n "$EXPECTED_SHA1" ] && [ "$ACTUAL_SHA1" != "$EXPECTED_SHA1" ]; then
+            echo "ERROR: debug.keystore SHA-1 ($ACTUAL_SHA1) does not match app/google-services.json ($EXPECTED_SHA1)." >&2
+            exit 1
+          fi
 
-      - name: Set up Gradle 9.3.1
+          echo "Verified debug.keystore SHA-1: $ACTUAL_SHA1"
+
+      - name: Read app version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION_NAME="$(sed -nE 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' app/build.gradle.kts | head -n 1)"
+          if [ -z "$VERSION_NAME" ]; then
+            echo "ERROR: Could not read versionName from app/build.gradle.kts" >&2
+            exit 1
+          fi
+          echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
+          echo "Detected versionName=$VERSION_NAME"
+
+      - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '9.3.1'
 
-      - name: Build Debug APK
+      - name: Cache Robolectric runtime artifacts
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-sdk-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml') }}
+          restore-keys: |
+            robolectric-sdk-${{ runner.os }}-
+
+      - name: Run unit tests and build Debug APK
         shell: bash
         run: |
           set -euo pipefail
-          gradle :app:assembleDebug \
+          chmod +x gradlew
+          ./gradlew :app:testDebugUnitTest :app:assembleDebug \
             --no-daemon \
             --no-configuration-cache \
-            -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" \
+            -Dorg.gradle.jvmargs="-Xmx2560m -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8" \
+            -Dorg.gradle.workers.max=2 \
             --stacktrace
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Voxa-v1.3-apk
+          name: Voxa-v${{ steps.version.outputs.version_name }}-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
