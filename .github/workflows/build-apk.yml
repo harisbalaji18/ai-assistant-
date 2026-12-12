@@ -23,44 +23,89 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+
           SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          mkdir -p "$SDK_DIR"
-
-          SDKMANAGER=""
-          if [ -x "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" ]; then
-            SDKMANAGER="$SDK_DIR/cmdline-tools/latest/bin/sdkmanager"
-          else
-            SDKMANAGER="$(find "$SDK_DIR/cmdline-tools" -maxdepth 3 -type f -name sdkmanager 2>/dev/null | head -n 1 || true)"
-          fi
-          if [ -z "$SDKMANAGER" ]; then
-            SDKMANAGER="$(command -v sdkmanager || true)"
+          if [ ! -d "$SDK_DIR" ]; then
+            mkdir -p "$SDK_DIR" 2>/dev/null || {
+              sudo mkdir -p "$SDK_DIR"
+              sudo chown -R "$(id -u):$(id -g)" "$SDK_DIR"
+            }
+          elif [ ! -w "$SDK_DIR" ] && command -v sudo >/dev/null 2>&1; then
+            sudo chown -R "$(id -u):$(id -g)" "$SDK_DIR"
           fi
 
+          find_sdkmanager() {
+            if [ -x "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" ]; then
+              echo "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager"
+              return 0
+            fi
+            local found
+            found="$(find "$SDK_DIR/cmdline-tools" -maxdepth 3 -type f -name sdkmanager 2>/dev/null | sort -V | tail -n 1 || true)"
+            if [ -n "$found" ] && [ -x "$found" ]; then
+              echo "$found"
+              return 0
+            fi
+            command -v sdkmanager 2>/dev/null || true
+          }
+
+          SDKMANAGER="$(find_sdkmanager)"
           if [ -z "$SDKMANAGER" ]; then
             echo "Installing Android command-line tools..."
-            curl -fsSL https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -o /tmp/cmdline-tools.zip
+            curl -fsSL --retry 3 --retry-delay 5 \
+              "https://dl.google.com/android/repository/commandlinetools-linux-13114758_latest.zip" \
+              -o /tmp/cmdline-tools.zip
             mkdir -p "$SDK_DIR/cmdline-tools"
+            rm -rf /tmp/cmdline-tools-extract "$SDK_DIR/cmdline-tools/latest"
             unzip -q /tmp/cmdline-tools.zip -d /tmp/cmdline-tools-extract
-            rm -rf "$SDK_DIR/cmdline-tools/latest"
             mv /tmp/cmdline-tools-extract/cmdline-tools "$SDK_DIR/cmdline-tools/latest"
             rm -rf /tmp/cmdline-tools.zip /tmp/cmdline-tools-extract
             SDKMANAGER="$SDK_DIR/cmdline-tools/latest/bin/sdkmanager"
           fi
 
-          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
-          echo "$SDK_DIR/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
-          echo "$SDK_DIR/platform-tools" >> "$GITHUB_PATH"
+          accept_licenses() {
+            ( set +o pipefail; yes | "$SDKMANAGER" --sdk_root="$SDK_DIR" --licenses >/dev/null 2>&1 ) || true
+          }
 
-          # Accept all Android SDK licenses without failing on SIGPIPE from `yes`
-          set +o pipefail
-          yes | "$SDKMANAGER" --sdk_root="$SDK_DIR" --licenses >/dev/null 2>&1 || true
-          yes | "$SDKMANAGER" --sdk_root="$SDK_DIR" --install \
+          install_with_retry() {
+            local attempt=1
+            local max_attempts=3
+            while [ "$attempt" -le "$max_attempts" ]; do
+              if "$SDKMANAGER" --sdk_root="$SDK_DIR" --install "$@"; then
+                return 0
+              fi
+              echo "sdkmanager install attempt $attempt/$max_attempts failed; retrying in 5s..."
+              sleep 5
+              attempt=$((attempt + 1))
+            done
+            return 1
+          }
+
+          # Upgrade cmdline-tools first so minor API level packages (e.g. android-36.1) are recognized
+          accept_licenses
+          install_with_retry "cmdline-tools;latest" || true
+          SDKMANAGER="$(find_sdkmanager)"
+          if [ -z "$SDKMANAGER" ]; then
+            echo "ERROR: sdkmanager could not be located in $SDK_DIR" >&2
+            exit 1
+          fi
+
+          # Re-accept licenses after cmdline-tools update, then install required SDK components
+          accept_licenses
+          install_with_retry \
             "platform-tools" \
             "platforms;android-36" \
             "platforms;android-36.1" \
             "build-tools;36.0.0"
-          set -o pipefail
+          accept_licenses
+
+          # Export verified SDK paths for Gradle and subsequent steps
+          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
+          echo "$SDK_DIR/platform-tools" >> "$GITHUB_PATH"
+
+          echo "Verified installed Android SDK packages:"
+          "$SDKMANAGER" --sdk_root="$SDK_DIR" --list_installed | grep -E "cmdline-tools|platform-tools|platforms;android-36|build-tools;36" || true
 
       - name: Prepare debug keystore for CI build
         shell: bash
