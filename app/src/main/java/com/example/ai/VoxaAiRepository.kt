@@ -242,6 +242,11 @@ class VoxaAiRepository(
     }
 
     private suspend fun <T> runWithAppCheckRecovery(block: suspend () -> T): T {
+        if (!ensureFirebaseInitialized(appContext)) {
+            throw IllegalStateException(
+                "Firebase is not configured in this APK build (missing google-services.json resources). Install the configured Voxa APK."
+            )
+        }
         if (!appCheckReadyThisSession) {
             val initialResult = withTimeoutOrNull(10_000L) {
                 ensureAppCheckTokenReady(appContext, forceRefresh = false)
@@ -338,22 +343,36 @@ class VoxaAiRepository(
         historyMessages: List<ChatMessage>,
         userPrompt: String,
         attachedImage: Bitmap? = null,
+        attachedAudio: Pair<ByteArray, String>? = null,
         isVoiceConversation: Boolean,
         onResetStream: () -> Unit,
         onTokenAccumulated: (String) -> Unit
     ): String {
+        if (!ensureFirebaseInitialized(appContext)) {
+            throw IllegalStateException(
+                "Firebase is not configured in this APK build (missing google-services.json resources). Install the configured Voxa APK."
+            )
+        }
         val sdkHistory: List<Content> = buildSanitizedHistory(historyMessages)
         val (primary, fallback) = resolveModels(mode, preset, customLlm, personalContext)
 
-        val effectivePrompt = if (isVoiceConversation) {
-            "$userPrompt\n\n(Voice mode note: Reply naturally and concisely so it sounds great spoken aloud, around 2 to 4 clear sentences unless detailed steps are needed.)"
-        } else {
-            userPrompt
+        val effectivePrompt = when {
+            attachedAudio != null && isVoiceConversation ->
+                "Listen carefully to the user's recorded voice question and answer it directly and helpfully. (Voice mode note: Reply naturally and concisely so it sounds great spoken aloud, around 2 to 4 clear sentences unless detailed steps are needed.)"
+            attachedAudio != null ->
+                "Listen carefully to the user's recorded voice question and answer it directly, accurately, and clearly."
+            isVoiceConversation ->
+                "$userPrompt\n\n(Voice mode note: Reply naturally and concisely so it sounds great spoken aloud, around 2 to 4 clear sentences unless detailed steps are needed.)"
+            else ->
+                userPrompt
         }
 
         val userTurnContent = content("user") {
             if (attachedImage != null) {
                 image(attachedImage)
+            }
+            if (attachedAudio != null) {
+                inlineData(attachedAudio.first, attachedAudio.second)
             }
             text(effectivePrompt)
         }

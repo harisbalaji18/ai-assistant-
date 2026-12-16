@@ -1,6 +1,7 @@
 package com.example.viewmodel
 
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -67,6 +68,11 @@ data class AuthAccountInfo(
     val displayName: String? = null
 )
 
+enum class VoiceInputMode {
+    LIVE_SPEECH,
+    RECORD_AUDIO
+}
+
 private data class LocalSessionState(
     val activeDestination: AppDestination = AppDestination.CHAT,
     val activeConversationId: String? = null,
@@ -76,6 +82,7 @@ private data class LocalSessionState(
     val isSavingLlm: Boolean = false,
     val generatedLlmDraft: CustomLlmDraft? = null,
     val selectedModelPreset: AiModelPreset = AiModelPreset.BALANCED,
+    val voiceInputModeOverride: VoiceInputMode? = null,
     val messages: List<ChatMessage> = emptyList(),
     val inputText: String = "",
     val attachedImage: Bitmap? = null,
@@ -84,6 +91,7 @@ private data class LocalSessionState(
     val statusNotice: String? = null,
     val isSavingProfile: Boolean = false,
     val lastFailedPrompt: String? = null,
+    val lastFailedAudio: Pair<ByteArray, String>? = null,
     val lastVoiceTranscript: String = "",
     val lastVoiceReply: String = ""
 )
@@ -111,6 +119,7 @@ data class VoxaUiState(
     val lastFailedPrompt: String? = null,
     val autoSpeakReplies: Boolean = false,
     val speechRate: Float = 1.0f,
+    val voiceInputMode: VoiceInputMode = VoiceInputMode.LIVE_SPEECH,
     val lastVoiceTranscript: String = "",
     val lastVoiceReply: String = "",
     val voiceState: VoiceControllerState = VoiceControllerState(),
@@ -128,6 +137,7 @@ data class VoxaUiState(
 
     val voicePhase: VoiceEnginePhase
         get() = when {
+            voiceState.isRecordingAudio -> VoiceEnginePhase.RECORDING
             voiceState.isListening -> VoiceEnginePhase.LISTENING
             isGenerating -> VoiceEnginePhase.THINKING
             voiceState.isSpeaking -> VoiceEnginePhase.SPEAKING
@@ -158,6 +168,7 @@ class VoxaViewModel(
     private val voiceController = VoiceController(
         context = appContext.applicationContext,
         onFinalTranscript = { transcript -> handleVoiceTranscript(transcript) },
+        onAudioCaptured = { bytes, mimeType -> handleCapturedAudio(bytes, mimeType) },
         onSpeechError = { error -> _localState.update { it.copy(errorMessage = error) } }
     )
 
@@ -292,6 +303,11 @@ class VoxaViewModel(
         cloudBundleFlow
     ) { local, voice, prefs, cloud ->
         voiceController.setSpeechRate(prefs.speechRate)
+        val effectiveVoiceMode = local.voiceInputModeOverride ?: if (voice.isSpeechAvailable) {
+            VoiceInputMode.LIVE_SPEECH
+        } else {
+            VoiceInputMode.RECORD_AUDIO
+        }
         VoxaUiState(
             authAccount = cloud.auth,
             activeDestination = local.activeDestination,
@@ -315,6 +331,7 @@ class VoxaViewModel(
             lastFailedPrompt = local.lastFailedPrompt,
             autoSpeakReplies = prefs.autoSpeakReplies,
             speechRate = prefs.speechRate,
+            voiceInputMode = effectiveVoiceMode,
             lastVoiceTranscript = local.lastVoiceTranscript,
             lastVoiceReply = local.lastVoiceReply,
             voiceState = voice,
@@ -331,6 +348,9 @@ class VoxaViewModel(
         if (destination != AppDestination.VOICE) {
             if (voiceController.state.value.isListening) {
                 voiceController.stopListening()
+            }
+            if (voiceController.state.value.isRecordingAudio) {
+                voiceController.stopAudioRecording(submit = false)
             }
             if (voiceController.state.value.isSpeaking) {
                 voiceController.stopSpeaking()
@@ -543,6 +563,7 @@ class VoxaViewModel(
         generationJob?.cancel()
         voiceController.stopSpeaking()
         voiceController.stopListening()
+        voiceController.stopAudioRecording(submit = false)
         _localState.update {
             it.copy(
                 activeDestination = AppDestination.CHAT,
@@ -551,7 +572,8 @@ class VoxaViewModel(
                 messages = emptyList(),
                 isGenerating = false,
                 errorMessage = null,
-                statusNotice = null
+                statusNotice = null,
+                lastFailedAudio = null
             )
         }
     }
@@ -560,6 +582,7 @@ class VoxaViewModel(
         generationJob?.cancel()
         voiceController.stopSpeaking()
         voiceController.stopListening()
+        voiceController.stopAudioRecording(submit = false)
         _localState.update {
             it.copy(
                 activeDestination = AppDestination.CHAT,
@@ -572,6 +595,7 @@ class VoxaViewModel(
                 errorMessage = null,
                 statusNotice = null,
                 lastFailedPrompt = null,
+                lastFailedAudio = null,
                 lastVoiceTranscript = "",
                 lastVoiceReply = ""
             )
@@ -839,13 +863,44 @@ class VoxaViewModel(
         }
     }
 
+    fun selectVoiceInputMode(mode: VoiceInputMode) {
+        if (voiceController.state.value.isListening) {
+            voiceController.stopListening()
+        }
+        if (voiceController.state.value.isRecordingAudio) {
+            voiceController.stopAudioRecording(submit = false)
+        }
+        _localState.update { it.copy(voiceInputModeOverride = mode, errorMessage = null) }
+    }
+
+    fun buildSystemVoiceIntent(): Intent = voiceController.buildSystemSpeechIntent()
+
     fun startVoiceListening() {
         _localState.update { it.copy(errorMessage = null) }
-        voiceController.startListening()
+        val voice = voiceController.state.value
+        val activeMode = _localState.value.voiceInputModeOverride ?: if (voice.isSpeechAvailable) {
+            VoiceInputMode.LIVE_SPEECH
+        } else {
+            VoiceInputMode.RECORD_AUDIO
+        }
+        if (activeMode == VoiceInputMode.RECORD_AUDIO || !voice.isSpeechAvailable) {
+            _localState.update { it.copy(voiceInputModeOverride = VoiceInputMode.RECORD_AUDIO) }
+            voiceController.startAudioRecording()
+        } else {
+            voiceController.startListening()
+        }
     }
 
     fun stopVoiceListening() {
-        voiceController.stopListening()
+        if (voiceController.state.value.isRecordingAudio) {
+            voiceController.stopAudioRecording(submit = true)
+        } else {
+            voiceController.stopListening()
+        }
+    }
+
+    fun cancelAudioRecording() {
+        voiceController.stopAudioRecording(submit = false)
     }
 
     fun sendVoicePrompt(prompt: String) {
@@ -853,6 +908,10 @@ class VoxaViewModel(
         if (cleaned.isEmpty() || _localState.value.isGenerating) return
         _localState.update { it.copy(lastVoiceTranscript = cleaned, errorMessage = null) }
         sendPrompt(prompt = cleaned, isVoiceOrigin = true)
+    }
+
+    fun handleSystemVoiceTranscript(transcript: String) {
+        handleVoiceTranscript(transcript)
     }
 
     fun replayLastVoiceReply() {
@@ -891,7 +950,8 @@ class VoxaViewModel(
 
     fun retryLastFailedPrompt() {
         val failedPrompt = _localState.value.lastFailedPrompt ?: return
-        val isVoice = _localState.value.activeDestination == AppDestination.VOICE
+        val failedAudio = _localState.value.lastFailedAudio
+        val isVoice = _localState.value.activeDestination == AppDestination.VOICE || failedAudio != null
         _localState.update { state ->
             val trimmedMessages = if (
                 state.messages.lastOrNull()?.role == MessageRole.USER &&
@@ -904,10 +964,11 @@ class VoxaViewModel(
             state.copy(
                 messages = trimmedMessages,
                 errorMessage = null,
-                lastFailedPrompt = null
+                lastFailedPrompt = null,
+                lastFailedAudio = null
             )
         }
-        sendPrompt(prompt = failedPrompt, isVoiceOrigin = isVoice)
+        sendPrompt(prompt = failedPrompt, attachedAudio = failedAudio, isVoiceOrigin = isVoice)
     }
 
     fun sendStarterPrompt(prompt: String) {
@@ -925,9 +986,24 @@ class VoxaViewModel(
         sendPrompt(prompt = cleaned, isVoiceOrigin = inVoiceTab)
     }
 
+    private fun handleCapturedAudio(audioBytes: ByteArray, mimeType: String) {
+        if (audioBytes.isEmpty() || _localState.value.isGenerating) return
+        val inVoiceTab = _localState.value.activeDestination == AppDestination.VOICE
+        val label = "Voice audio message"
+        _localState.update {
+            it.copy(lastVoiceTranscript = label, errorMessage = null)
+        }
+        sendPrompt(
+            prompt = label,
+            attachedAudio = audioBytes to mimeType,
+            isVoiceOrigin = inVoiceTab
+        )
+    }
+
     private fun sendPrompt(
         prompt: String,
         attachedImage: Bitmap? = null,
+        attachedAudio: Pair<ByteArray, String>? = null,
         isVoiceOrigin: Boolean,
         overrideMode: AssistantMode? = null,
         overrideProfile: UserProfile? = null,
@@ -953,6 +1029,7 @@ class VoxaViewModel(
             content = prompt,
             isVoiceOrigin = isVoiceOrigin,
             hasImageAttachment = attachedImage != null,
+            hasAudioAttachment = attachedAudio != null,
             attachedImage = attachedImage,
             modeId = activeMode.id
         )
@@ -976,6 +1053,7 @@ class VoxaViewModel(
                 errorMessage = null,
                 statusNotice = null,
                 lastFailedPrompt = null,
+                lastFailedAudio = null,
                 lastVoiceTranscript = if (isVoiceOrigin) prompt else state.lastVoiceTranscript,
                 lastVoiceReply = if (isVoiceOrigin) "" else state.lastVoiceReply
             )
@@ -992,6 +1070,7 @@ class VoxaViewModel(
                     historyMessages = priorHistory,
                     userPrompt = prompt,
                     attachedImage = attachedImage,
+                    attachedAudio = attachedAudio,
                     isVoiceConversation = isVoiceOrigin,
                     onResetStream = {
                         updateAssistantMessage(assistantPlaceholder.id, "", isStreaming = true)
@@ -1010,7 +1089,8 @@ class VoxaViewModel(
                         it.copy(
                             isGenerating = false,
                             errorMessage = "Voxa returned an empty response. Please try again.",
-                            lastFailedPrompt = prompt
+                            lastFailedPrompt = prompt,
+                            lastFailedAudio = attachedAudio
                         )
                     }
                     return@launch
@@ -1054,7 +1134,8 @@ class VoxaViewModel(
                     it.copy(
                         isGenerating = false,
                         errorMessage = "Response timed out. Check your connection and tap Retry.",
-                        lastFailedPrompt = prompt
+                        lastFailedPrompt = prompt,
+                        lastFailedAudio = attachedAudio
                     )
                 }
             } catch (e: CancellationException) {
@@ -1066,7 +1147,8 @@ class VoxaViewModel(
                     it.copy(
                         isGenerating = false,
                         errorMessage = e.localizedMessage ?: "Couldn't reach Gemini AI. Please try again.",
-                        lastFailedPrompt = prompt
+                        lastFailedPrompt = prompt,
+                        lastFailedAudio = attachedAudio
                     )
                 }
             }

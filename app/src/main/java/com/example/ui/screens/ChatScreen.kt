@@ -101,6 +101,7 @@ import com.example.model.CustomLlmConfig
 import com.example.model.MessageRole
 import com.example.ui.components.GeminiChatComposer
 import com.example.ui.components.MarkdownMessageText
+import com.example.viewmodel.VoiceInputMode
 import com.example.viewmodel.VoxaUiState
 
 private val FOLLOW_UP_REFINEMENTS = listOf(
@@ -124,6 +125,7 @@ fun ChatScreen(
     onCancelGeneration: () -> Unit,
     onMicClick: () -> Unit,
     onStopMicClick: () -> Unit,
+    onUseRecordAudioFallback: () -> Unit = {},
     onStarterClick: (String) -> Unit,
     onToggleAutoSpeak: () -> Unit,
     onNewChatClick: () -> Unit,
@@ -230,6 +232,15 @@ fun ChatScreen(
                                 )
                                 Spacer(Modifier.width(4.dp))
                                 Text(stringResource(R.string.chat_retry))
+                            }
+                        } else if (uiState.voiceState.voiceFallbackSuggested &&
+                            uiState.voiceInputMode != VoiceInputMode.RECORD_AUDIO
+                        ) {
+                            TextButton(
+                                onClick = onUseRecordAudioFallback,
+                                modifier = Modifier.testTag("chat_record_audio_fallback_button")
+                            ) {
+                                Text(stringResource(R.string.voice_mode_record_audio))
                             }
                         } else {
                             TextButton(onClick = onDismissError) {
@@ -401,7 +412,8 @@ fun ChatScreen(
             }
         }
 
-        AnimatedVisibility(visible = uiState.voiceState.isListening) {
+        val isVoiceCapturing = uiState.voiceState.isListening || uiState.voiceState.isRecordingAudio
+        AnimatedVisibility(visible = isVoiceCapturing) {
             Surface(
                 color = MaterialTheme.colorScheme.primaryContainer,
                 shape = RoundedCornerShape(16.dp),
@@ -423,8 +435,12 @@ fun ChatScreen(
                         modifier = Modifier.size(20.dp)
                     )
                     Text(
-                        text = uiState.voiceState.partialTranscript.ifBlank {
-                            stringResource(R.string.chat_listening_placeholder)
+                        text = if (uiState.voiceState.isRecordingAudio) {
+                            "Recording voice audio (${uiState.voiceState.recordingDurationSec}s)… Tap stop to send"
+                        } else {
+                            uiState.voiceState.partialTranscript.ifBlank {
+                                stringResource(R.string.chat_listening_placeholder)
+                            }
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -440,7 +456,7 @@ fun ChatScreen(
             text = uiState.inputText,
             attachedImage = uiState.attachedImage,
             isGenerating = uiState.isGenerating,
-            isListening = uiState.voiceState.isListening,
+            isListening = isVoiceCapturing,
             onTextChanged = onInputChanged,
             onPickPhotoClick = onPickPhotoClick,
             onRemovePhotoClick = onRemovePhotoClick,
@@ -1031,21 +1047,27 @@ private fun GeminiMessageRow(
                 modifier = Modifier.widthIn(max = 310.dp)
             ) {
                 Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-                    if (message.isVoiceOrigin || (message.hasImageAttachment && message.attachedImage == null)) {
+                    if (message.isVoiceOrigin || message.hasAudioAttachment ||
+                        (message.hasImageAttachment && message.attachedImage == null)
+                    ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             modifier = Modifier.padding(bottom = 4.dp)
                         ) {
-                            if (message.isVoiceOrigin) {
+                            if (message.isVoiceOrigin || message.hasAudioAttachment) {
                                 Icon(
-                                    imageVector = Icons.Filled.Mic,
+                                    imageVector = if (message.hasAudioAttachment) {
+                                        Icons.Filled.GraphicEq
+                                    } else {
+                                        Icons.Filled.Mic
+                                    },
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(13.dp)
                                 )
                                 Text(
-                                    text = "VOICE",
+                                    text = if (message.hasAudioAttachment) "AUDIO" else "VOICE",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.primary
                                 )

@@ -5,6 +5,7 @@ import android.content.Intent
 import android.util.Log
 import com.example.BuildConfig
 import com.google.firebase.FirebaseApp
+import com.google.firebase.FirebaseOptions
 import com.google.firebase.appcheck.FirebaseAppCheck
 import com.google.firebase.appcheck.debug.DebugAppCheckProviderFactory
 import com.google.firebase.appcheck.recaptcha.RecaptchaAppCheckProviderFactory
@@ -35,12 +36,46 @@ private var installedProviderMode: String? = null
 var lastAppCheckErrorMessage: String? = null
     private set
 
+/**
+ * Ensures the default [FirebaseApp] is initialized before any Auth, Firestore, App Check,
+ * or Firebase AI Logic call runs.
+ *
+ * Returns `false` if this APK was compiled without Firebase configuration resources
+ * (for example, a CI build missing `app/google-services.json`).
+ */
+fun ensureFirebaseInitialized(context: Context): Boolean {
+    return try {
+        val appContext = context.applicationContext ?: context
+        if (FirebaseApp.getApps(appContext).isNotEmpty()) {
+            return true
+        }
+        val initialized = FirebaseApp.initializeApp(appContext)
+        if (initialized != null || FirebaseApp.getApps(appContext).isNotEmpty()) {
+            return true
+        }
+        val resourceOptions = FirebaseOptions.fromResource(appContext)
+        if (resourceOptions == null) {
+            lastAppCheckErrorMessage =
+                "Firebase configuration resources (google_app_id / google_api_key) are missing from this APK build."
+            Log.e(TAG, lastAppCheckErrorMessage!!)
+            return false
+        }
+        FirebaseApp.initializeApp(appContext, resourceOptions)
+        FirebaseApp.getApps(appContext).isNotEmpty()
+    } catch (e: Exception) {
+        lastAppCheckErrorMessage = e.localizedMessage ?: e.javaClass.simpleName
+        Log.e(TAG, "Failed to initialize default FirebaseApp", e)
+        false
+    }
+}
+
 fun configureAppCheck(context: Context, intent: Intent?) {
     try {
         val appContext = context.applicationContext ?: context
         // 1. Ensure FirebaseApp is initialized before App Check configuration
-        if (FirebaseApp.getApps(appContext).isEmpty()) {
-            FirebaseApp.initializeApp(appContext)
+        if (!ensureFirebaseInitialized(appContext)) {
+            Log.e(TAG, "Skipping App Check setup because FirebaseApp could not be initialized.")
+            return
         }
         val firebaseApp = FirebaseApp.getInstance()
         val persistenceKey = firebaseApp.persistenceKey
@@ -205,8 +240,12 @@ private fun prewarmAppCheckToken(forceRefresh: Boolean) {
 suspend fun ensureAppCheckTokenReady(context: Context, forceRefresh: Boolean): Result<String> {
     return try {
         val appContext = context.applicationContext ?: context
-        if (FirebaseApp.getApps(appContext).isEmpty()) {
-            FirebaseApp.initializeApp(appContext)
+        if (!ensureFirebaseInitialized(appContext)) {
+            return Result.failure(
+                IllegalStateException(
+                    "Firebase is not configured in this APK build (missing google-services.json resources). Reinstall the official Voxa APK or add GOOGLE_SERVICES_JSON in CI Secrets."
+                )
+            )
         }
         if (installedProviderMode == null) {
             configureAppCheck(appContext, null)

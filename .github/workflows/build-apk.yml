@@ -176,8 +176,9 @@ jobs:
           fi
 
           if [ "$GS_SOURCE" = "missing" ]; then
-            echo "::warning::app/google-services.json is missing and neither GOOGLE_SERVICES_JSON nor GOOGLE_SERVICES_JSON_BASE64 secret is set. Add GOOGLE_SERVICES_JSON in GitHub Secrets to enable Firebase and Google Sign-In."
+            echo "::error::app/google-services.json is missing and neither GOOGLE_SERVICES_JSON nor GOOGLE_SERVICES_JSON_BASE64 secret is set. Without google-services.json, the APK fails at runtime with 'Default FirebaseApp is not initialized'. Add GOOGLE_SERVICES_JSON in GitHub Secrets or commit app/google-services.json."
             echo "FIREBASE_CONFIG_READY=false" >> "$GITHUB_ENV"
+            exit 1
           else
             python3 - <<'PY'
           import json, sys

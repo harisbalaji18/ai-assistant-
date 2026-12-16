@@ -68,6 +68,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.model.VoiceEnginePhase
 import com.example.ui.components.VoiceOrbVisualizer
+import com.example.viewmodel.VoiceInputMode
 import com.example.viewmodel.VoxaUiState
 
 private val QUICK_VOICE_PROMPTS = listOf(
@@ -86,8 +87,11 @@ fun VoiceModeScreen(
     onOpenAppSettings: () -> Unit,
     onStartListening: () -> Unit,
     onStopListening: () -> Unit,
+    onCancelRecording: () -> Unit,
     onCancelGeneration: () -> Unit,
     onStopSpeaking: () -> Unit,
+    onSelectVoiceInputMode: (VoiceInputMode) -> Unit,
+    onLaunchSystemVoice: () -> Unit,
     onSendVoicePrompt: (String) -> Unit,
     onReplayLastReply: () -> Unit,
     onRetryFailedPrompt: () -> Unit,
@@ -100,8 +104,15 @@ fun VoiceModeScreen(
     var typedVoicePrompt by rememberSaveable { mutableStateOf("") }
 
     val statusText = when (phase) {
-        VoiceEnginePhase.IDLE -> stringResource(R.string.voice_state_idle)
+        VoiceEnginePhase.IDLE -> {
+            if (uiState.voiceInputMode == VoiceInputMode.RECORD_AUDIO) {
+                stringResource(R.string.voice_tap_to_record)
+            } else {
+                stringResource(R.string.voice_state_idle)
+            }
+        }
         VoiceEnginePhase.LISTENING -> stringResource(R.string.voice_state_listening)
+        VoiceEnginePhase.RECORDING -> stringResource(R.string.voice_state_recording)
         VoiceEnginePhase.THINKING -> stringResource(R.string.voice_state_thinking)
         VoiceEnginePhase.SPEAKING -> stringResource(R.string.voice_state_speaking)
     }
@@ -193,7 +204,8 @@ fun VoiceModeScreen(
                 LargeFloatingActionButton(
                     onClick = {
                         when (phase) {
-                            VoiceEnginePhase.LISTENING -> onStopListening()
+                            VoiceEnginePhase.LISTENING,
+                            VoiceEnginePhase.RECORDING -> onStopListening()
                             VoiceEnginePhase.THINKING -> onCancelGeneration()
                             VoiceEnginePhase.SPEAKING -> onStopSpeaking()
                             VoiceEnginePhase.IDLE -> {
@@ -203,13 +215,15 @@ fun VoiceModeScreen(
                     },
                     shape = CircleShape,
                     containerColor = when (phase) {
-                        VoiceEnginePhase.LISTENING -> MaterialTheme.colorScheme.error
+                        VoiceEnginePhase.LISTENING,
+                        VoiceEnginePhase.RECORDING -> MaterialTheme.colorScheme.error
                         VoiceEnginePhase.THINKING -> MaterialTheme.colorScheme.tertiary
                         VoiceEnginePhase.SPEAKING -> MaterialTheme.colorScheme.secondary
                         VoiceEnginePhase.IDLE -> MaterialTheme.colorScheme.primary
                     },
                     contentColor = when (phase) {
-                        VoiceEnginePhase.LISTENING -> MaterialTheme.colorScheme.onError
+                        VoiceEnginePhase.LISTENING,
+                        VoiceEnginePhase.RECORDING -> MaterialTheme.colorScheme.onError
                         VoiceEnginePhase.THINKING -> MaterialTheme.colorScheme.onTertiary
                         VoiceEnginePhase.SPEAKING -> MaterialTheme.colorScheme.onSecondary
                         VoiceEnginePhase.IDLE -> MaterialTheme.colorScheme.onPrimary
@@ -221,15 +235,24 @@ fun VoiceModeScreen(
                     Icon(
                         imageVector = when (phase) {
                             VoiceEnginePhase.LISTENING,
+                            VoiceEnginePhase.RECORDING,
                             VoiceEnginePhase.THINKING,
                             VoiceEnginePhase.SPEAKING -> Icons.Filled.Stop
                             VoiceEnginePhase.IDLE -> Icons.Filled.Mic
                         },
                         contentDescription = when (phase) {
                             VoiceEnginePhase.LISTENING -> stringResource(R.string.voice_tap_to_stop)
+                            VoiceEnginePhase.RECORDING -> stringResource(
+                                R.string.voice_tap_to_send_recording,
+                                uiState.voiceState.recordingDurationSec
+                            )
                             VoiceEnginePhase.THINKING -> stringResource(R.string.voice_tap_to_cancel)
                             VoiceEnginePhase.SPEAKING -> stringResource(R.string.voice_tap_to_interrupt)
-                            VoiceEnginePhase.IDLE -> stringResource(R.string.voice_tap_to_speak)
+                            VoiceEnginePhase.IDLE -> if (uiState.voiceInputMode == VoiceInputMode.RECORD_AUDIO) {
+                                stringResource(R.string.voice_tap_to_record)
+                            } else {
+                                stringResource(R.string.voice_tap_to_speak)
+                            }
                         },
                         modifier = Modifier.size(34.dp)
                     )
@@ -238,13 +261,84 @@ fun VoiceModeScreen(
                 Text(
                     text = when (phase) {
                         VoiceEnginePhase.LISTENING -> stringResource(R.string.voice_tap_to_stop)
+                        VoiceEnginePhase.RECORDING -> stringResource(
+                            R.string.voice_tap_to_send_recording,
+                            uiState.voiceState.recordingDurationSec
+                        )
                         VoiceEnginePhase.THINKING -> stringResource(R.string.voice_tap_to_cancel)
                         VoiceEnginePhase.SPEAKING -> stringResource(R.string.voice_tap_to_interrupt)
-                        VoiceEnginePhase.IDLE -> stringResource(R.string.voice_tap_to_speak)
+                        VoiceEnginePhase.IDLE -> if (uiState.voiceInputMode == VoiceInputMode.RECORD_AUDIO) {
+                            stringResource(R.string.voice_tap_to_record)
+                        } else {
+                            stringResource(R.string.voice_tap_to_speak)
+                        }
                     },
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+
+                if (phase == VoiceEnginePhase.RECORDING) {
+                    TextButton(
+                        onClick = onCancelRecording,
+                        modifier = Modifier.testTag("voice_cancel_recording_button")
+                    ) {
+                        Text(stringResource(R.string.voice_tap_to_cancel))
+                    }
+                }
+            }
+
+            // Voice input mode selector & fallback options
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically,
+                contentPadding = PaddingValues(horizontal = 4.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("voice_input_mode_row")
+            ) {
+                item {
+                    FilterChip(
+                        selected = uiState.voiceInputMode == VoiceInputMode.LIVE_SPEECH,
+                        enabled = uiState.voiceState.isSpeechAvailable && phase == VoiceEnginePhase.IDLE,
+                        onClick = { onSelectVoiceInputMode(VoiceInputMode.LIVE_SPEECH) },
+                        label = {
+                            Text(
+                                text = stringResource(R.string.voice_mode_live_mic),
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        },
+                        modifier = Modifier.testTag("voice_mode_live_chip")
+                    )
+                }
+                item {
+                    FilterChip(
+                        selected = uiState.voiceInputMode == VoiceInputMode.RECORD_AUDIO,
+                        enabled = phase == VoiceEnginePhase.IDLE,
+                        onClick = { onSelectVoiceInputMode(VoiceInputMode.RECORD_AUDIO) },
+                        label = {
+                            Text(
+                                text = stringResource(R.string.voice_mode_record_audio),
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        },
+                        modifier = Modifier.testTag("voice_mode_record_chip")
+                    )
+                }
+                if (uiState.voiceState.isSystemVoiceAvailable) {
+                    item {
+                        AssistChip(
+                            onClick = onLaunchSystemVoice,
+                            enabled = phase == VoiceEnginePhase.IDLE,
+                            label = {
+                                Text(
+                                    text = stringResource(R.string.voice_mode_system_sheet),
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                            },
+                            modifier = Modifier.testTag("voice_mode_system_chip")
+                        )
+                    }
+                }
             }
 
             // Permission / Availability / Error cards
@@ -298,7 +392,7 @@ fun VoiceModeScreen(
                             }
                         }
                     }
-                } else if (!uiState.voiceState.isSpeechAvailable) {
+                } else if (!uiState.voiceState.isSpeechAvailable || uiState.voiceState.voiceFallbackSuggested) {
                     Surface(
                         shape = RoundedCornerShape(20.dp),
                         color = MaterialTheme.colorScheme.surfaceContainerLowest,
@@ -316,13 +410,37 @@ fun VoiceModeScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center
                             )
-                            FilledTonalButton(
-                                onClick = onOpenChatTab,
-                                modifier = Modifier.testTag("voice_fallback_open_chat_button")
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(Icons.Filled.Forum, contentDescription = null)
-                                Spacer(Modifier.width(8.dp))
-                                Text(stringResource(R.string.voice_go_to_chat))
+                                if (uiState.voiceInputMode != VoiceInputMode.RECORD_AUDIO) {
+                                    Button(
+                                        onClick = { onSelectVoiceInputMode(VoiceInputMode.RECORD_AUDIO) },
+                                        modifier = Modifier.testTag("voice_fallback_record_audio_button")
+                                    ) {
+                                        Icon(Icons.Filled.Mic, contentDescription = null)
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(stringResource(R.string.voice_mode_record_audio))
+                                    }
+                                }
+                                if (uiState.voiceState.isSystemVoiceAvailable) {
+                                    FilledTonalButton(
+                                        onClick = onLaunchSystemVoice,
+                                        modifier = Modifier.testTag("voice_fallback_system_sheet_button")
+                                    ) {
+                                        Text(stringResource(R.string.voice_mode_system_sheet))
+                                    }
+                                } else {
+                                    FilledTonalButton(
+                                        onClick = onOpenChatTab,
+                                        modifier = Modifier.testTag("voice_fallback_open_chat_button")
+                                    ) {
+                                        Icon(Icons.Filled.Forum, contentDescription = null)
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(stringResource(R.string.voice_go_to_chat))
+                                    }
+                                }
                             }
                         }
                     }

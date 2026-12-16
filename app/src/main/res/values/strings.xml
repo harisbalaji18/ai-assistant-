@@ -41,17 +41,23 @@
     <string name="chat_stop_mic_cd">Stop listening</string>
 
     <string name="voice_title">Voice Studio</string>
-    <string name="voice_state_idle">Tap the mic or pick a voice prompt below</string>
+    <string name="voice_state_idle">Tap the mic or pick a voice mode below</string>
     <string name="voice_state_listening">Listening to you…</string>
+    <string name="voice_state_recording">Recording voice clip…</string>
     <string name="voice_state_thinking">Crafting your response…</string>
     <string name="voice_state_speaking">Speaking response…</string>
     <string name="voice_you_said">You</string>
     <string name="voice_voxa_said">Voxa</string>
     <string name="voice_speed_label">Speech speed</string>
     <string name="voice_tap_to_speak">Tap to speak</string>
+    <string name="voice_tap_to_record">Tap to record voice</string>
     <string name="voice_tap_to_stop">Tap to finish</string>
+    <string name="voice_tap_to_send_recording">Tap to send (%1$ds)</string>
     <string name="voice_tap_to_cancel">Tap to cancel</string>
     <string name="voice_tap_to_interrupt">Tap to stop audio</string>
+    <string name="voice_mode_live_mic">Live Mic</string>
+    <string name="voice_mode_record_audio">Record Audio</string>
+    <string name="voice_mode_system_sheet">System Voice</string>
     <string name="voice_replay">Replay</string>
     <string name="voice_quick_prompts">QUICK VOICE PROMPTS</string>
     <string name="voice_type_placeholder">Or type here to hear Voxa reply aloud…</string>
@@ -59,8 +65,10 @@
     <string name="voice_permission_denied_settings">Microphone permission is blocked. Tap Enable Microphone or open App Settings to turn it on.</string>
     <string name="voice_grant_permission">Enable Microphone</string>
     <string name="voice_open_settings">App Settings</string>
-    <string name="voice_recognizer_unavailable">Live microphone recognition is unavailable on this device—use the quick prompts or type below to hear Voxa speak aloud.</string>
+    <string name="voice_recognizer_unavailable">Live device speech recognition is unavailable on this phone—Record Audio is active and sends your voice directly to Gemini.</string>
     <string name="voice_go_to_chat">Open Text Chat</string>
+    <string name="firebase_not_configured_title">Firebase Config Missing</string>
+    <string name="firebase_not_configured_body">This APK build was compiled without Firebase configuration resources (google-services.json), so authentication and Gemini AI cannot initialize.\n\nInstall the official Voxa build or add GOOGLE_SERVICES_JSON to your CI Secrets and rebuild.</string>
 
     <string name="profile_title">About Me</string>
     <string name="profile_subtitle">Teach Voxa your complete personal details</string>

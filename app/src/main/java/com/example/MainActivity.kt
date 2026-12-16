@@ -1,12 +1,14 @@
 package com.example
 
 import android.Manifest
+import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
+import android.speech.RecognizerIntent
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
@@ -15,16 +17,26 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -37,7 +49,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.Lifecycle
@@ -48,6 +63,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.ai.configureAppCheck
+import com.example.ai.ensureFirebaseInitialized
 import com.example.auth.signOutFromVoxa
 import com.example.data.ChatHistoryRepository
 import com.example.data.CustomLlmRepository
@@ -61,6 +77,7 @@ import com.example.ui.screens.LlmStudioScreen
 import com.example.ui.screens.ProfileScreen
 import com.example.ui.screens.VoiceModeScreen
 import com.example.ui.theme.VoxaTheme
+import com.example.viewmodel.VoiceInputMode
 import com.example.viewmodel.VoxaViewModel
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
@@ -82,12 +99,17 @@ class MainActivity : ComponentActivity() {
         )
 
         setContent {
+            val firebaseReady = remember { ensureFirebaseInitialized(this) }
             VoxaTheme {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
                 ) {
-                    VoxaRootApp()
+                    if (firebaseReady) {
+                        VoxaRootApp()
+                    } else {
+                        FirebaseMissingConfigScreen()
+                    }
                 }
             }
         }
@@ -98,6 +120,50 @@ class MainActivity : ComponentActivity() {
         setIntent(intent)
         if (!intent.getStringExtra("FIREBASE_APPCHECK_DEBUG_TOKEN").isNullOrEmpty()) {
             configureAppCheck(this, intent)
+        }
+    }
+}
+
+@Composable
+private fun FirebaseMissingConfigScreen() {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(24.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.errorContainer,
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 460.dp)
+                .testTag("firebase_missing_config_card")
+        ) {
+            Column(
+                modifier = Modifier.padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.CloudOff,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onErrorContainer,
+                    modifier = Modifier.size(40.dp)
+                )
+                Text(
+                    text = stringResource(R.string.firebase_not_configured_title),
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    textAlign = TextAlign.Center
+                )
+                Text(
+                    text = stringResource(R.string.firebase_not_configured_body),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    textAlign = TextAlign.Center
+                )
+            }
         }
     }
 }
@@ -182,6 +248,21 @@ private fun VoxaAuthenticatedApp(
         }
     }
 
+    // System voice recognition sheet fallback (RecognizerIntent)
+    val systemVoiceLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val spoken = result.data
+                ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                ?.firstOrNull { it.isNotBlank() }
+                ?.trim()
+            if (!spoken.isNullOrEmpty()) {
+                viewModel.handleSystemVoiceTranscript(spoken)
+            }
+        }
+    }
+
     var hasAudioPermission by remember {
         mutableStateOf(
             ContextCompat.checkSelfPermission(
@@ -238,6 +319,15 @@ private fun VoxaAuthenticatedApp(
         } else {
             startListeningAfterPermission = true
             audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
+    fun launchSystemVoiceSheet() {
+        try {
+            systemVoiceLauncher.launch(viewModel.buildSystemVoiceIntent())
+        } catch (_: Exception) {
+            viewModel.selectVoiceInputMode(VoiceInputMode.RECORD_AUDIO)
+            requestMicAndListen()
         }
     }
 
@@ -333,6 +423,10 @@ private fun VoxaAuthenticatedApp(
                         onCancelGeneration = viewModel::cancelGeneration,
                         onMicClick = ::requestMicAndListen,
                         onStopMicClick = viewModel::stopVoiceListening,
+                        onUseRecordAudioFallback = {
+                            viewModel.selectVoiceInputMode(VoiceInputMode.RECORD_AUDIO)
+                            requestMicAndListen()
+                        },
                         onStarterClick = viewModel::sendStarterPrompt,
                         onToggleAutoSpeak = viewModel::toggleAutoSpeak,
                         onNewChatClick = viewModel::startNewChat,
@@ -361,8 +455,11 @@ private fun VoxaAuthenticatedApp(
                         onOpenAppSettings = ::openAppSettings,
                         onStartListening = ::requestMicAndListen,
                         onStopListening = viewModel::stopVoiceListening,
+                        onCancelRecording = viewModel::cancelAudioRecording,
                         onCancelGeneration = viewModel::cancelGeneration,
                         onStopSpeaking = viewModel::stopSpeaking,
+                        onSelectVoiceInputMode = viewModel::selectVoiceInputMode,
+                        onLaunchSystemVoice = ::launchSystemVoiceSheet,
                         onSendVoicePrompt = viewModel::sendVoicePrompt,
                         onReplayLastReply = viewModel::replayLastVoiceReply,
                         onRetryFailedPrompt = viewModel::retryLastFailedPrompt,

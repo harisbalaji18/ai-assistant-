@@ -2,6 +2,11 @@ package com.example.ai
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import com.example.model.VoiceEnginePhase
+import com.example.viewmodel.VoiceInputMode
+import com.example.viewmodel.VoxaUiState
+import com.example.voice.VoiceControllerState
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -20,6 +25,12 @@ class AppCheckInitTest {
         val siteKey = resolveRecaptchaSiteKey(context)
         assertNotNull("Expected recaptcha_site_key resource to resolve", siteKey)
         assertTrue("Expected non-blank site key", !siteKey.isNullOrBlank())
+    }
+
+    @Test
+    fun `ensureFirebaseInitialized succeeds with configured google services`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        assertTrue("Expected FirebaseApp to initialize with google-services resources", ensureFirebaseInitialized(context))
     }
 
     @Test
@@ -44,5 +55,19 @@ class AppCheckInitTest {
             tokenRefreshError = RuntimeException("Error returned from API. code: 403 body: App attestation failed.")
         )
         assertTrue(msg.contains("App Check attestation was rejected"))
+    }
+
+    @Test
+    fun `uiState voicePhase prioritizes recording and supports fallback modes`() {
+        val recordingState = VoxaUiState(
+            voiceInputMode = VoiceInputMode.RECORD_AUDIO,
+            voiceState = VoiceControllerState(isRecordingAudio = true, recordingDurationSec = 4)
+        )
+        assertEquals(VoiceEnginePhase.RECORDING, recordingState.voicePhase)
+
+        val listeningState = VoxaUiState(
+            voiceState = VoiceControllerState(isListening = true)
+        )
+        assertEquals(VoiceEnginePhase.LISTENING, listeningState.voicePhase)
     }
 }

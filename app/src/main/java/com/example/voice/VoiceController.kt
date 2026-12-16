@@ -2,9 +2,14 @@ package com.example.voice
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.MediaRecorder
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -14,17 +19,25 @@ import android.util.Log
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.io.File
 import java.util.Locale
 import java.util.UUID
 
 private const val TAG = "VoiceController"
+private const val MAX_RECORDING_MS = 60_000
+private const val MAX_AUDIO_BYTES = 10 * 1024 * 1024
 
 data class VoiceControllerState(
     val isSpeechAvailable: Boolean = true,
+    val isSystemVoiceAvailable: Boolean = false,
     val isListening: Boolean = false,
+    val isRecordingAudio: Boolean = false,
+    val recordingDurationSec: Int = 0,
+    val voiceFallbackSuggested: Boolean = false,
     val partialTranscript: String = "",
     val rmsNormalized: Float = 0f,
     val isTtsReady: Boolean = false,
+    val ttsUnavailable: Boolean = false,
     val isSpeaking: Boolean = false,
     val speakingMessageId: String? = null
 )
@@ -32,19 +45,27 @@ data class VoiceControllerState(
 class VoiceController(
     private val context: Context,
     private val onFinalTranscript: (String) -> Unit,
+    private val onAudioCaptured: (ByteArray, String) -> Unit,
     private val onSpeechError: (String) -> Unit
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var speechRecognizer: SpeechRecognizer? = null
+    private var isUserStoppingRecognizer: Boolean = false
     private var textToSpeech: TextToSpeech? = null
     private var currentSpeechRate: Float = 1.0f
     private var activeFinalUtteranceId: String? = null
     private var pendingSpeech: Pair<String, String?>? = null
     private var stopFallbackRunnable: Runnable? = null
 
+    private var mediaRecorder: MediaRecorder? = null
+    private var recordingFile: File? = null
+    private var recordingStartedElapsedMs: Long = 0L
+    private var amplitudePollRunnable: Runnable? = null
+
     private val _state = MutableStateFlow(
         VoiceControllerState(
-            isSpeechAvailable = SpeechRecognizer.isRecognitionAvailable(context)
+            isSpeechAvailable = checkInlineSpeechAvailable(context),
+            isSystemVoiceAvailable = checkSystemVoiceIntentAvailable(context)
         )
     )
     val state: StateFlow<VoiceControllerState> = _state.asStateFlow()
@@ -53,11 +74,62 @@ class VoiceController(
         initTts()
     }
 
+    private fun checkInlineSpeechAvailable(ctx: Context): Boolean {
+        val standard = try {
+            SpeechRecognizer.isRecognitionAvailable(ctx)
+        } catch (_: Exception) {
+            false
+        }
+        if (standard) return true
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            try {
+                SpeechRecognizer.isOnDeviceRecognitionAvailable(ctx)
+            } catch (_: Exception) {
+                false
+            }
+        } else {
+            false
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun checkSystemVoiceIntentAvailable(ctx: Context): Boolean {
+        return try {
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+            val activities = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                ctx.packageManager.queryIntentActivities(
+                    intent,
+                    PackageManager.ResolveInfoFlags.of(0)
+                )
+            } else {
+                ctx.packageManager.queryIntentActivities(intent, 0)
+            }
+            activities.isNotEmpty()
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun buildSystemSpeechIntent(): Intent {
+        return Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "Ask Voxa anything…")
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+        }
+    }
+
     private fun initTts() {
         try {
             textToSpeech = TextToSpeech(context.applicationContext) { status ->
                 if (status == TextToSpeech.SUCCESS) {
                     val tts = textToSpeech ?: return@TextToSpeech
+                    tts.setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
                     val langResult = tts.setLanguage(Locale.getDefault())
                     if (langResult == TextToSpeech.LANG_MISSING_DATA ||
                         langResult == TextToSpeech.LANG_NOT_SUPPORTED
@@ -97,7 +169,7 @@ class VoiceController(
                             )
                         }
                     })
-                    _state.value = _state.value.copy(isTtsReady = true)
+                    _state.value = _state.value.copy(isTtsReady = true, ttsUnavailable = false)
                     val queued = pendingSpeech
                     if (queued != null) {
                         pendingSpeech = null
@@ -105,10 +177,14 @@ class VoiceController(
                     }
                 } else {
                     Log.w(TAG, "TextToSpeech init failed with status=$status")
+                    pendingSpeech = null
+                    _state.value = _state.value.copy(isTtsReady = false, ttsUnavailable = true)
                 }
             }
         } catch (e: Exception) {
             Log.e(TAG, "Failed to create TextToSpeech engine", e)
+            pendingSpeech = null
+            _state.value = _state.value.copy(isTtsReady = false, ttsUnavailable = true)
         }
     }
 
@@ -127,21 +203,48 @@ class VoiceController(
         mainHandler.post {
             clearStopFallback()
             stopSpeaking()
-            val available = SpeechRecognizer.isRecognitionAvailable(context)
-            _state.value = _state.value.copy(isSpeechAvailable = available)
+            stopAudioRecording(submit = false)
+
+            val standardAvailable = try {
+                SpeechRecognizer.isRecognitionAvailable(context)
+            } catch (_: Exception) {
+                false
+            }
+            val onDeviceAvailable = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && try {
+                SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
+            } catch (_: Exception) {
+                false
+            }
+            val available = standardAvailable || onDeviceAvailable
+            val systemVoiceAvailable = checkSystemVoiceIntentAvailable(context)
+
+            _state.value = _state.value.copy(
+                isSpeechAvailable = available,
+                isSystemVoiceAvailable = systemVoiceAvailable
+            )
+
             if (!available) {
-                onSpeechError("On-device speech recognition is not available on this device. You can type or tap a quick voice prompt below.")
+                _state.value = _state.value.copy(voiceFallbackSuggested = true)
+                onSpeechError("Live speech recognition is unavailable on this phone. Use Record Audio (sends directly to Gemini) or System Voice below.")
                 return@post
             }
 
             try {
                 destroyRecognizer()
-                val recognizer = SpeechRecognizer.createSpeechRecognizer(context)
+                isUserStoppingRecognizer = false
+                val recognizer = if (standardAvailable) {
+                    SpeechRecognizer.createSpeechRecognizer(context)
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
+                } else {
+                    SpeechRecognizer.createSpeechRecognizer(context)
+                }
                 speechRecognizer = recognizer
                 recognizer.setRecognitionListener(object : RecognitionListener {
                     override fun onReadyForSpeech(params: Bundle?) {
                         _state.value = _state.value.copy(
                             isListening = true,
+                            voiceFallbackSuggested = false,
                             partialTranscript = "",
                             rmsNormalized = 0.08f
                         )
@@ -167,6 +270,8 @@ class VoiceController(
 
                     override fun onError(error: Int) {
                         clearStopFallback()
+                        val userInitiatedStop = isUserStoppingRecognizer
+                        isUserStoppingRecognizer = false
                         val wasPartial = _state.value.partialTranscript.trim()
                         _state.value = _state.value.copy(
                             isListening = false,
@@ -180,14 +285,22 @@ class VoiceController(
                             onFinalTranscript(wasPartial)
                             return
                         }
-                        if (error == SpeechRecognizer.ERROR_CLIENT) {
+                        if (error == SpeechRecognizer.ERROR_CLIENT && userInitiatedStop) {
                             return
+                        }
+                        val suggestFallback = error == SpeechRecognizer.ERROR_CLIENT ||
+                            error == SpeechRecognizer.ERROR_SERVER ||
+                            error == SpeechRecognizer.ERROR_AUDIO ||
+                            error >= 10
+                        if (suggestFallback) {
+                            _state.value = _state.value.copy(voiceFallbackSuggested = true)
                         }
                         onSpeechError(mapSpeechError(error))
                     }
 
                     override fun onResults(results: Bundle?) {
                         clearStopFallback()
+                        isUserStoppingRecognizer = false
                         val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                         val transcript = matches?.firstOrNull()?.trim()
                             ?.ifBlank { _state.value.partialTranscript.trim() }
@@ -200,7 +313,7 @@ class VoiceController(
                         if (transcript.isNotEmpty()) {
                             onFinalTranscript(transcript)
                         } else {
-                            onSpeechError("Didn't catch that. Try speaking closer to the mic or tap a quick prompt.")
+                            onSpeechError("Didn't catch that. Try speaking closer to the mic or switch to Record Audio.")
                         }
                     }
 
@@ -222,7 +335,9 @@ class VoiceController(
                         RecognizerIntent.EXTRA_LANGUAGE_MODEL,
                         RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
                     )
-                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault())
+                    // Android RecognizerIntent.EXTRA_LANGUAGE requires a BCP-47 String tag, not a Locale object.
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag())
+                    putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
                     putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                     putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
                 }
@@ -235,8 +350,13 @@ class VoiceController(
                 recognizer.startListening(intent)
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to start SpeechRecognizer", e)
-                _state.value = _state.value.copy(isListening = false, rmsNormalized = 0f)
-                onSpeechError(e.localizedMessage ?: "Unable to start microphone listening.")
+                isUserStoppingRecognizer = false
+                _state.value = _state.value.copy(
+                    isListening = false,
+                    rmsNormalized = 0f,
+                    voiceFallbackSuggested = true
+                )
+                onSpeechError("Live speech recognition couldn't start on this phone. Switch to Record Audio or System Voice.")
             }
         }
     }
@@ -255,6 +375,7 @@ class VoiceController(
                 return@post
             }
 
+            isUserStoppingRecognizer = true
             try {
                 speechRecognizer?.stopListening()
             } catch (e: Exception) {
@@ -276,6 +397,179 @@ class VoiceController(
         }
     }
 
+    fun startAudioRecording() {
+        mainHandler.post {
+            clearStopFallback()
+            stopSpeaking()
+            destroyRecognizer()
+            cleanupActiveRecorder(deleteFile = true)
+
+            try {
+                val outputFile = File(
+                    context.cacheDir,
+                    "voxa_voice_${System.currentTimeMillis()}.m4a"
+                )
+                val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    MediaRecorder(context)
+                } else {
+                    @Suppress("DEPRECATION")
+                    MediaRecorder()
+                }
+                recorder.apply {
+                    setAudioSource(MediaRecorder.AudioSource.MIC)
+                    setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+                    setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                    setAudioSamplingRate(16_000)
+                    setAudioEncodingBitRate(32_000)
+                    setMaxDuration(MAX_RECORDING_MS)
+                    setOutputFile(outputFile.absolutePath)
+                    setOnInfoListener { _, what, _ ->
+                        if (what == MediaRecorder.MEDIA_RECORDER_INFO_MAX_DURATION_REACHED) {
+                            stopAudioRecording(submit = true)
+                        }
+                    }
+                    prepare()
+                    start()
+                }
+
+                mediaRecorder = recorder
+                recordingFile = outputFile
+                recordingStartedElapsedMs = SystemClock.elapsedRealtime()
+                _state.value = _state.value.copy(
+                    isListening = false,
+                    isRecordingAudio = true,
+                    recordingDurationSec = 0,
+                    partialTranscript = "",
+                    rmsNormalized = 0.08f
+                )
+                startAmplitudePolling()
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to start MediaRecorder", e)
+                cleanupActiveRecorder(deleteFile = true)
+                _state.value = _state.value.copy(
+                    isRecordingAudio = false,
+                    recordingDurationSec = 0,
+                    rmsNormalized = 0f
+                )
+                onSpeechError(e.localizedMessage ?: "Couldn't access the microphone to record audio.")
+            }
+        }
+    }
+
+    fun stopAudioRecording(submit: Boolean = true) {
+        mainHandler.post {
+            stopAmplitudePolling()
+            val recorder = mediaRecorder
+            val file = recordingFile
+            mediaRecorder = null
+            recordingFile = null
+
+            val wasRecording = _state.value.isRecordingAudio
+            _state.value = _state.value.copy(
+                isRecordingAudio = false,
+                recordingDurationSec = 0,
+                rmsNormalized = 0f
+            )
+
+            if (recorder == null && file == null) {
+                return@post
+            }
+
+            try {
+                recorder?.stop()
+            } catch (e: RuntimeException) {
+                Log.w(TAG, "MediaRecorder stop failed (likely very short recording)", e)
+            } finally {
+                try {
+                    recorder?.reset()
+                } catch (_: Exception) {
+                }
+                try {
+                    recorder?.release()
+                } catch (_: Exception) {
+                }
+            }
+
+            if (file == null) return@post
+
+            try {
+                if (submit && wasRecording && file.exists()) {
+                    val length = file.length()
+                    when {
+                        length < 1024L -> {
+                            onSpeechError("Recording was too short. Tap Record, speak for at least 1 second, then tap Stop.")
+                        }
+                        length > MAX_AUDIO_BYTES -> {
+                            onSpeechError("Voice clip exceeded size limit. Please keep voice recordings under 60 seconds.")
+                        }
+                        else -> {
+                            val audioBytes = file.readBytes()
+                            onAudioCaptured(audioBytes, "audio/mp4")
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to read recorded voice clip", e)
+                onSpeechError("Couldn't process recorded audio. Please try again.")
+            } finally {
+                file.delete()
+            }
+        }
+    }
+
+    private fun startAmplitudePolling() {
+        stopAmplitudePolling()
+        val ticker = object : Runnable {
+            override fun run() {
+                val recorder = mediaRecorder ?: return
+                if (!_state.value.isRecordingAudio) return
+                val amplitude = try {
+                    recorder.maxAmplitude
+                } catch (_: Exception) {
+                    0
+                }
+                val normalized = (amplitude / 18_000f).coerceIn(0.06f, 1f)
+                val elapsedSec = ((SystemClock.elapsedRealtime() - recordingStartedElapsedMs) / 1000L)
+                    .toInt()
+                    .coerceAtLeast(0)
+                _state.value = _state.value.copy(
+                    rmsNormalized = normalized,
+                    recordingDurationSec = elapsedSec
+                )
+                mainHandler.postDelayed(this, 100L)
+            }
+        }
+        amplitudePollRunnable = ticker
+        mainHandler.postDelayed(ticker, 100L)
+    }
+
+    private fun stopAmplitudePolling() {
+        amplitudePollRunnable?.let { mainHandler.removeCallbacks(it) }
+        amplitudePollRunnable = null
+    }
+
+    private fun cleanupActiveRecorder(deleteFile: Boolean) {
+        stopAmplitudePolling()
+        val recorder = mediaRecorder
+        val file = recordingFile
+        mediaRecorder = null
+        recordingFile = null
+        try {
+            recorder?.reset()
+        } catch (_: Exception) {
+        }
+        try {
+            recorder?.release()
+        } catch (_: Exception) {
+        }
+        if (deleteFile) {
+            try {
+                file?.delete()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     private fun clearStopFallback() {
         stopFallbackRunnable?.let { mainHandler.removeCallbacks(it) }
         stopFallbackRunnable = null
@@ -284,6 +578,7 @@ class VoiceController(
     fun speak(text: String, messageId: String? = null) {
         val cleanText = sanitizeForSpeech(text)
         if (cleanText.isBlank()) return
+        if (_state.value.ttsUnavailable) return
 
         val tts = textToSpeech
         if (tts == null || !_state.value.isTtsReady) {
@@ -339,19 +634,21 @@ class VoiceController(
 
     private fun destroyRecognizer() {
         clearStopFallback()
+        val recognizer = speechRecognizer ?: return
+        speechRecognizer = null
+        isUserStoppingRecognizer = true
         try {
-            speechRecognizer?.cancel()
-            speechRecognizer?.destroy()
+            recognizer.cancel()
+            recognizer.destroy()
         } catch (e: Exception) {
             Log.w(TAG, "Recognizer destroy error", e)
-        } finally {
-            speechRecognizer = null
         }
     }
 
     fun release() {
         mainHandler.post {
             destroyRecognizer()
+            cleanupActiveRecorder(deleteFile = true)
         }
         try {
             textToSpeech?.stop()
@@ -364,15 +661,20 @@ class VoiceController(
     }
 
     private fun mapSpeechError(errorCode: Int): String = when (errorCode) {
-        SpeechRecognizer.ERROR_AUDIO -> "Audio recording error. Check microphone access."
+        SpeechRecognizer.ERROR_AUDIO -> "Microphone audio error. Try Record Audio or check if another app is using the mic."
+        SpeechRecognizer.ERROR_CLIENT -> "Live speech service couldn't connect on this phone. Switch to Record Audio or System Voice below."
         SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Microphone permission is required for voice input."
         SpeechRecognizer.ERROR_NETWORK,
-        SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "Network error during speech recognition. Check your connection."
-        SpeechRecognizer.ERROR_NO_MATCH -> "Couldn't recognize speech. Tap the mic and try again."
+        SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "Network error during speech recognition. Check your connection or use Record Audio."
+        SpeechRecognizer.ERROR_NO_MATCH -> "Couldn't recognize speech. Tap the mic and speak clearly, or switch to Record Audio."
         SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "Speech recognizer is busy. Wait a moment and try again."
         SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "No speech detected. Tap the mic and speak clearly."
-        SpeechRecognizer.ERROR_SERVER -> "Speech recognition service is temporarily unavailable."
-        else -> "Voice input stopped (code $errorCode). Please try again."
+        SpeechRecognizer.ERROR_SERVER -> "Speech recognition service is unavailable. Switch to Record Audio or System Voice below."
+        10 -> "Speech service rate limit reached. Try Record Audio instead."
+        11 -> "Speech service disconnected. Switch to Record Audio or System Voice below."
+        12, 13 -> "Device speech language pack isn't ready. Switch to Record Audio (works in any language) below."
+        14 -> "Speech recognition capability check failed. Switch to Record Audio below."
+        else -> "Live speech stopped (code $errorCode). Switch to Record Audio or try again."
     }
 
     private fun sanitizeForSpeech(raw: String): String {

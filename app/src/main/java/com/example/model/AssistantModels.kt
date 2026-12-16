@@ -171,6 +171,7 @@ data class ChatMessage(
     val isStreaming: Boolean = false,
     val isVoiceOrigin: Boolean = false,
     val hasImageAttachment: Boolean = false,
+    val hasAudioAttachment: Boolean = false,
     val attachedImage: Bitmap? = null,
     val modeId: String = AssistantMode.PERSONAL.id
 )
@@ -208,6 +209,7 @@ data class StoredChatMessage(
 enum class VoiceEnginePhase {
     IDLE,
     LISTENING,
+    RECORDING,
     THINKING,
     SPEAKING
 }

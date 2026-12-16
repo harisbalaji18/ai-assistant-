@@ -68,7 +68,11 @@ fun VoiceOrbVisualizer(
     )
 
     val smoothRms by animateFloatAsState(
-        targetValue = if (phase == VoiceEnginePhase.LISTENING) rmsNormalized.coerceIn(0.05f, 1f) else 0f,
+        targetValue = if (phase == VoiceEnginePhase.LISTENING || phase == VoiceEnginePhase.RECORDING) {
+            rmsNormalized.coerceIn(0.05f, 1f)
+        } else {
+            0f
+        },
         animationSpec = spring(dampingRatio = 0.6f, stiffness = 450f),
         label = "smooth_rms"
     )
@@ -82,6 +86,7 @@ fun VoiceOrbVisualizer(
             val dynamicExpand = when (phase) {
                 VoiceEnginePhase.IDLE -> baseRadius * (0.04f * breath)
                 VoiceEnginePhase.LISTENING -> baseRadius * (0.14f + smoothRms * 0.34f)
+                VoiceEnginePhase.RECORDING -> baseRadius * (0.16f + smoothRms * 0.36f)
                 VoiceEnginePhase.THINKING -> baseRadius * (0.08f * breath)
                 VoiceEnginePhase.SPEAKING -> baseRadius * (0.12f + 0.14f * sin(wavePhase))
             }
@@ -92,6 +97,7 @@ fun VoiceOrbVisualizer(
                     colors = listOf(
                         when (phase) {
                             VoiceEnginePhase.LISTENING -> primary.copy(alpha = 0.36f)
+                            VoiceEnginePhase.RECORDING -> tertiary.copy(alpha = 0.42f)
                             VoiceEnginePhase.SPEAKING -> secondary.copy(alpha = 0.36f)
                             VoiceEnginePhase.THINKING -> tertiary.copy(alpha = 0.32f)
                             VoiceEnginePhase.IDLE -> primary.copy(alpha = 0.16f)
@@ -110,14 +116,15 @@ fun VoiceOrbVisualizer(
             for (i in 1..ringCount) {
                 val ringFactor = 1f + i * 0.28f
                 val waveOffset = when (phase) {
-                    VoiceEnginePhase.LISTENING -> smoothRms * (14f * i)
+                    VoiceEnginePhase.LISTENING,
+                    VoiceEnginePhase.RECORDING -> smoothRms * (14f * i)
                     VoiceEnginePhase.SPEAKING -> (sin(wavePhase + i * 1.1f) * 10f * i)
                     else -> breath * 6f * i
                 }
                 val ringRadius = baseRadius * ringFactor + waveOffset
                 val ringColor = when {
                     phase == VoiceEnginePhase.SPEAKING && i % 2 == 0 -> secondary
-                    phase == VoiceEnginePhase.THINKING -> tertiary
+                    phase == VoiceEnginePhase.RECORDING || phase == VoiceEnginePhase.THINKING -> tertiary
                     i == 2 -> secondary
                     else -> primary
                 }
@@ -154,13 +161,16 @@ fun VoiceOrbVisualizer(
                 )
             }
 
-            // Harmonic acoustic spokes when listening or speaking
-            if (phase == VoiceEnginePhase.LISTENING || phase == VoiceEnginePhase.SPEAKING) {
+            // Harmonic acoustic spokes when listening, recording, or speaking
+            if (phase == VoiceEnginePhase.LISTENING ||
+                phase == VoiceEnginePhase.RECORDING ||
+                phase == VoiceEnginePhase.SPEAKING
+            ) {
                 val barCount = 24
                 val innerR = baseRadius * 1.06f
                 for (i in 0 until barCount) {
                     val angle = (2 * PI * i / barCount).toFloat()
-                    val energy = if (phase == VoiceEnginePhase.LISTENING) {
+                    val energy = if (phase == VoiceEnginePhase.LISTENING || phase == VoiceEnginePhase.RECORDING) {
                         0.25f + smoothRms * (0.5f + 0.5f * sin(wavePhase * 2f + i * 0.9f))
                     } else {
                         0.3f + 0.45f * kotlin.math.abs(sin(wavePhase + i * 0.55f))
