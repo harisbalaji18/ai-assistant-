@@ -153,7 +153,9 @@
     syncUserEmail: document.getElementById("syncUserEmail"),
     composerFootnote: document.getElementById("composerFootnote"),
     sidebarApkMeta: document.getElementById("sidebarApkMeta"),
+    sidebarApkDownloadLink: document.getElementById("sidebarApkDownloadLink"),
     apkModalSubtitle: document.getElementById("apkModalSubtitle"),
+    modalApkDownloadLink: document.getElementById("modalApkDownloadLink"),
     modalApkDownloadText: document.getElementById("modalApkDownloadText"),
 
     chatView: document.getElementById("chatView"),
@@ -1738,17 +1740,27 @@
     els.chatInput.style.height = Math.min(els.chatInput.scrollHeight, 160) + "px";
   }
 
-  function applyApkSizeLabels(version, sizeLabel) {
+  function applyApkSizeLabels(version, sizeLabel, apkPath) {
     if (!sizeLabel) return;
-    const v = version || "1.1";
+    const v = version || "1.4";
+    const resolvedPath = apkPath || `/downloads/Voxa-v${v}.apk`;
+    const fileName = `Voxa-v${v}.apk`;
     if (els.sidebarApkMeta) {
       els.sidebarApkMeta.textContent = `v${v} APK • ${sizeLabel}`;
+    }
+    if (els.sidebarApkDownloadLink) {
+      els.sidebarApkDownloadLink.setAttribute("href", resolvedPath);
+      els.sidebarApkDownloadLink.setAttribute("download", fileName);
     }
     if (els.apkModalSubtitle) {
       els.apkModalSubtitle.textContent = `Version ${v} • ${sizeLabel} • Android 7.0+`;
     }
+    if (els.modalApkDownloadLink) {
+      els.modalApkDownloadLink.setAttribute("href", resolvedPath);
+      els.modalApkDownloadLink.setAttribute("download", fileName);
+    }
     if (els.modalApkDownloadText) {
-      els.modalApkDownloadText.textContent = `Download Voxa-v${v}.apk (${sizeLabel})`;
+      els.modalApkDownloadText.textContent = `Download ${fileName} (${sizeLabel})`;
     }
   }
 
@@ -1762,7 +1774,7 @@
           els.setupBanner.hidden = false;
         }
         if (data && data.apkSizeLabel) {
-          applyApkSizeLabels(data.appVersion, data.apkSizeLabel);
+          applyApkSizeLabels(data.appVersion, data.apkSizeLabel, data.apkPath);
         }
         if (data && data.firebaseWebConfig) {
           firebaseCfg = data.firebaseWebConfig;
