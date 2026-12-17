@@ -24,8 +24,11 @@ import com.google.firebase.ai.type.generationConfig
 import com.google.firebase.ai.type.thinkingConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
@@ -33,22 +36,16 @@ import org.json.JSONObject
 private const val TAG = "VoxaAiRepository"
 private const val PRIMARY_MODEL_NAME = "gemini-4-hydrogen"
 private const val FALLBACK_MODEL_NAME = "gemini-3.5-flash-lite"
-private const val PRIMARY_TIMEOUT_MS = 25_000L
-private const val FALLBACK_TIMEOUT_MS = 35_000L
+private const val APP_CHECK_PREFLIGHT_MS = 2_500L
+private const val APP_CHECK_RECOVERY_MS = 8_000L
+private const val PRIMARY_FIRST_TOKEN_TIMEOUT_MS = 9_000L
+private const val PRIMARY_TOTAL_TIMEOUT_MS = 28_000L
+private const val FALLBACK_TIMEOUT_MS = 30_000L
 
-private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
-private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
-private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
-    "unavailable",
-    "overloaded",
-    "high demand",
-    "resource exhausted",
-    "resource_exhausted",
-    "quota",
-    "rate limit",
-    "too many requests",
-    "deadline exceeded"
-)
+private const val NON_TRANSIENT_HTTP_STATUS = "\\b(?:401|403)\\b"
+private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex(NON_TRANSIENT_HTTP_STATUS)
+
+private class FirstTokenTimeoutException(message: String) : Exception(message)
 
 class VoxaAiRepository(
     appContext: Context
@@ -119,6 +116,7 @@ class VoxaAiRepository(
         modelName: String,
         level: ThinkingLevel,
         temperatureValue: Float,
+        maxTokens: Int,
         systemInstructionText: String
     ): GenerativeModel = Firebase.ai.generativeModel(
         modelName = modelName,
@@ -127,6 +125,8 @@ class VoxaAiRepository(
                 thinkingLevel = level
             }
             temperature = temperatureValue.coerceIn(0.0f, 1.0f)
+            topP = 0.92f
+            maxOutputTokens = maxTokens
         },
         systemInstruction = content {
             text(systemInstructionText)
@@ -137,19 +137,26 @@ class VoxaAiRepository(
         mode: AssistantMode,
         preset: AiModelPreset,
         customLlm: CustomLlmConfig?,
-        personalContext: String
+        personalContext: String,
+        preferFastFirst: Boolean
     ): Pair<GenerativeModel, GenerativeModel> {
         val effectivePreset = customLlm?.resolvedModelPreset() ?: preset
-        val effectiveTemp = customLlm?.resolvedTemperature() ?: 0.7f
+        val effectiveTemp = customLlm?.resolvedTemperature() ?: 0.65f
+        val maxTokens = when (effectivePreset) {
+            AiModelPreset.FAST -> 2048
+            AiModelPreset.BALANCED -> 4096
+            AiModelPreset.DEEP_THINK -> 6144
+        }
         val fullSystemInstruction = buildString {
             if (customLlm != null) {
-                append("You are \"${customLlm.name}\", a custom AI assistant created by the user.")
+                append("You are \"${customLlm.name}\", a high-precision custom AI assistant created by the user.")
                 if (customLlm.tagline.isNotBlank()) {
                     append(" Role summary: ${customLlm.tagline}")
                 }
                 append("\n\nCORE INSTRUCTIONS:\n")
                 append(customLlm.systemInstructions.trim())
-                append("\n\nOUTPUT FORMAT:\n")
+                append("\n\nRESPONSE RULES:\n")
+                append("Answer the user's exact question immediately in your opening sentence with concrete, accurate help—no filler preambles or hedging.\n")
                 append(customLlm.resolvedOutputStyle().formattingDirective)
                 if (customLlm.knowledgeData.isNotBlank()) {
                     append("\n\nCUSTOM KNOWLEDGE BASE (ground your answers in this data whenever relevant, citing exact details and values):\n")
@@ -157,14 +164,20 @@ class VoxaAiRepository(
                 }
             } else {
                 append(mode.systemPrompt)
-                append("\n\nFormatting & Data Rules: Always give direct, factual, comprehensive answers. Use clean Markdown with headings, concise paragraphs, bullet/numbered lists, fenced code blocks with language tags for code, and GFM Markdown tables (| Column | Value |) whenever comparing options, listing specs, or presenting structured data.")
+                append(
+                    "\n\nAgent Execution & Formatting Rules:\n" +
+                        "1. Answer the user's exact question directly in the very first sentence—skip conversational filler.\n" +
+                        "2. Give accurate, practical, complete answers rather than vague summaries.\n" +
+                        "3. Use clean Markdown with headings, concise bullet/numbered steps, fenced code blocks with language tags for code, and GFM Markdown tables (| Column | Value |) whenever comparing options, listing specs, or presenting structured data."
+                )
             }
             if (personalContext.isNotBlank()) {
                 append("\n\n")
                 append(personalContext)
             }
         }
-        val signature = "${customLlm?.id ?: mode.id}:${effectivePreset.id}:$effectiveTemp:${fullSystemInstruction.hashCode()}:${fullSystemInstruction.length}"
+        val routeKey = if (preferFastFirst && effectivePreset == AiModelPreset.BALANCED) "voice_fast" else effectivePreset.id
+        val signature = "${customLlm?.id ?: mode.id}:$routeKey:$effectiveTemp:$maxTokens:${fullSystemInstruction.hashCode()}:${fullSystemInstruction.length}"
         val existingPrimary = cachedPrimary
         val existingFallback = cachedFallback
         if (cachedSignature == signature && existingPrimary != null && existingFallback != null) {
@@ -172,23 +185,27 @@ class VoxaAiRepository(
         }
 
         // gemini-4-hydrogen requires ThinkingLevel.LOW or higher (MINIMAL throws HTTP 400).
-        val primary = when (effectivePreset) {
-            AiModelPreset.FAST -> createModel(
+        // For FAST preset or real-time voice conversations under BALANCED, use gemini-3.5-flash-lite (MINIMAL) first for sub-second replies.
+        val primary = when {
+            effectivePreset == AiModelPreset.FAST || (preferFastFirst && effectivePreset == AiModelPreset.BALANCED) -> createModel(
                 modelName = FALLBACK_MODEL_NAME,
                 level = ThinkingLevel.MINIMAL,
                 temperatureValue = effectiveTemp,
+                maxTokens = maxTokens,
                 systemInstructionText = fullSystemInstruction
             )
-            AiModelPreset.BALANCED -> createModel(
+            effectivePreset == AiModelPreset.BALANCED -> createModel(
                 modelName = PRIMARY_MODEL_NAME,
                 level = ThinkingLevel.LOW,
                 temperatureValue = effectiveTemp,
+                maxTokens = maxTokens,
                 systemInstructionText = fullSystemInstruction
             )
-            AiModelPreset.DEEP_THINK -> createModel(
+            else -> createModel(
                 modelName = PRIMARY_MODEL_NAME,
                 level = ThinkingLevel.MEDIUM,
                 temperatureValue = effectiveTemp,
+                maxTokens = maxTokens,
                 systemInstructionText = fullSystemInstruction
             )
         }
@@ -196,6 +213,7 @@ class VoxaAiRepository(
             modelName = FALLBACK_MODEL_NAME,
             level = ThinkingLevel.MINIMAL,
             temperatureValue = effectiveTemp,
+            maxTokens = maxTokens,
             systemInstructionText = fullSystemInstruction
         )
         cachedSignature = signature
@@ -204,38 +222,39 @@ class VoxaAiRepository(
         return primary to fallback
     }
 
-    private fun isTransientAiFailure(e: Exception): Boolean {
-        if (e is RequestTimeoutException || e is QuotaExceededException) {
+    private fun isRecoverableWithFallback(e: Exception): Boolean {
+        if (isAppCheckError(e)) return false
+        val msg = e.message.orEmpty().lowercase()
+        if (NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(msg)) return false
+        if ("api key" in msg || "permission denied" in msg || "unauthorized" in msg) return false
+        if (e is RequestTimeoutException || e is QuotaExceededException || e is ServerException) {
             return true
         }
-        if (e is ServerException) {
-            val message = e.message.orEmpty().lowercase()
-            if ("app check" in message || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message)) {
-                return false
-            }
-            return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message) ||
-                TRANSIENT_SERVER_ERROR_PHRASES.any { phrase -> phrase in message }
-        }
-        return false
+        // Also fall back if primary model hits serialization, response-stopped, empty output, or 404/429/5xx issues
+        return "400" !in msg || "thinking" in msg || "model" in msg
     }
 
     private suspend fun <T> runWithFallback(
         primary: GenerativeModel,
         fallback: GenerativeModel,
+        primaryTimeoutMs: Long = PRIMARY_TOTAL_TIMEOUT_MS,
         block: suspend (GenerativeModel) -> T
     ): T {
+        if (primary === fallback) {
+            return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback) }
+        }
         try {
-            return withTimeout(PRIMARY_TIMEOUT_MS) { block(primary) }
+            return withTimeout(primaryTimeoutMs) { block(primary) }
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
-            Log.w(TAG, "Primary model timed out after ${PRIMARY_TIMEOUT_MS}ms; falling back", e)
+            Log.w(TAG, "Primary model timed out after ${primaryTimeoutMs}ms; falling back to $FALLBACK_MODEL_NAME", e)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (!isTransientAiFailure(e)) {
+            if (!isRecoverableWithFallback(e)) {
                 throw e
             }
-            Log.w(TAG, "Primary model hit transient error; falling back", e)
+            Log.w(TAG, "Primary model failed (${e.message}); falling back to $FALLBACK_MODEL_NAME", e)
         }
 
         return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback) }
@@ -248,18 +267,12 @@ class VoxaAiRepository(
             )
         }
         if (!appCheckReadyThisSession) {
-            val initialResult = withTimeoutOrNull(10_000L) {
+            // Short non-blocking check so warm cached tokens proceed immediately without stalling 20s
+            val initialResult = withTimeoutOrNull(APP_CHECK_PREFLIGHT_MS) {
                 ensureAppCheckTokenReady(appContext, forceRefresh = false)
             }
             if (initialResult?.isSuccess == true) {
                 appCheckReadyThisSession = true
-            } else {
-                val refreshed = withTimeoutOrNull(10_000L) {
-                    ensureAppCheckTokenReady(appContext, forceRefresh = true)
-                }
-                if (refreshed?.isSuccess == true) {
-                    appCheckReadyThisSession = true
-                }
             }
         }
 
@@ -273,7 +286,7 @@ class VoxaAiRepository(
             }
             appCheckReadyThisSession = false
             Log.w(TAG, "Gemini rejected App Check token; clearing cache and retrying once with fresh attestation.", e)
-            val refreshResult = withTimeoutOrNull(12_000L) {
+            val refreshResult = withTimeoutOrNull(APP_CHECK_RECOVERY_MS) {
                 ensureAppCheckTokenReady(appContext, forceRefresh = true)
             }
             if (refreshResult?.isSuccess == true) {
@@ -312,7 +325,7 @@ class VoxaAiRepository(
                     cleaned.add(roleName to text)
                 }
             } else if (cleaned.last().first == roleName) {
-                cleaned[cleaned.lastIndex] = roleName to text
+                cleaned[cleaned.lastIndex] = roleName to "${cleaned.last().second}\n\n$text"
             } else {
                 cleaned.add(roleName to text)
             }
@@ -335,6 +348,56 @@ class VoxaAiRepository(
         }
     }
 
+    private suspend fun collectModelStream(
+        model: GenerativeModel,
+        sdkHistory: List<Content>,
+        userTurnContent: Content,
+        firstTokenTimeoutMs: Long,
+        onResetStream: () -> Unit,
+        onTokenAccumulated: (String) -> Unit
+    ): String {
+        onResetStream()
+        val accumulated = StringBuilder()
+        val receivedFirstText = java.util.concurrent.atomic.AtomicBoolean(false)
+        val stream = if (sdkHistory.isEmpty()) {
+            model.generateContentStream(userTurnContent)
+        } else {
+            val chat = model.startChat(history = sdkHistory)
+            chat.sendMessageStream(userTurnContent)
+        }
+
+        coroutineScope {
+            val startTime = System.currentTimeMillis()
+            val watchdog = launch {
+                delay(firstTokenTimeoutMs)
+                if (!receivedFirstText.get()) {
+                    throw FirstTokenTimeoutException("No first token within ${firstTokenTimeoutMs}ms")
+                }
+            }
+            try {
+                stream.collect { chunk ->
+                    val delta = chunk.text
+                    if (!delta.isNullOrEmpty()) {
+                        if (receivedFirstText.compareAndSet(false, true)) {
+                            watchdog.cancel()
+                            Log.d(TAG, "First token arrived in ${System.currentTimeMillis() - startTime}ms")
+                        }
+                        accumulated.append(delta)
+                        onTokenAccumulated(accumulated.toString())
+                    }
+                }
+            } finally {
+                watchdog.cancel()
+            }
+        }
+
+        val finalText = accumulated.toString().trim()
+        if (finalText.isEmpty()) {
+            throw IllegalStateException("Model returned empty stream output.")
+        }
+        return finalText
+    }
+
     suspend fun streamReply(
         mode: AssistantMode,
         preset: AiModelPreset,
@@ -354,15 +417,21 @@ class VoxaAiRepository(
             )
         }
         val sdkHistory: List<Content> = buildSanitizedHistory(historyMessages)
-        val (primary, fallback) = resolveModels(mode, preset, customLlm, personalContext)
+        val (primary, fallback) = resolveModels(
+            mode = mode,
+            preset = preset,
+            customLlm = customLlm,
+            personalContext = personalContext,
+            preferFastFirst = isVoiceConversation || attachedAudio != null
+        )
 
         val effectivePrompt = when {
             attachedAudio != null && isVoiceConversation ->
-                "Listen carefully to the user's recorded voice question and answer it directly and helpfully. (Voice mode note: Reply naturally and concisely so it sounds great spoken aloud, around 2 to 4 clear sentences unless detailed steps are needed.)"
+                "Listen carefully to the user's recorded voice question and answer it directly and helpfully right away. (Voice mode: reply naturally in 2 to 4 clear spoken sentences unless detailed steps are requested.)"
             attachedAudio != null ->
                 "Listen carefully to the user's recorded voice question and answer it directly, accurately, and clearly."
             isVoiceConversation ->
-                "$userPrompt\n\n(Voice mode note: Reply naturally and concisely so it sounds great spoken aloud, around 2 to 4 clear sentences unless detailed steps are needed.)"
+                "$userPrompt\n\n(Voice mode: answer directly in 2 to 4 natural spoken sentences unless detailed steps are requested.)"
             else ->
                 userPrompt
         }
@@ -379,22 +448,15 @@ class VoxaAiRepository(
 
         return runWithAppCheckRecovery {
             runWithFallback(primary, fallback) { model ->
-                onResetStream()
-                val accumulated = StringBuilder()
-                val stream = if (sdkHistory.isEmpty()) {
-                    model.generateContentStream(userTurnContent)
-                } else {
-                    val chat = model.startChat(history = sdkHistory)
-                    chat.sendMessageStream(userTurnContent)
-                }
-                stream.collect { chunk ->
-                    val delta = chunk.text
-                    if (!delta.isNullOrEmpty()) {
-                        accumulated.append(delta)
-                        onTokenAccumulated(accumulated.toString())
-                    }
-                }
-                accumulated.toString().trim()
+                val firstTokenBudget = if (model === fallback) 20_000L else PRIMARY_FIRST_TOKEN_TIMEOUT_MS
+                collectModelStream(
+                    model = model,
+                    sdkHistory = sdkHistory,
+                    userTurnContent = userTurnContent,
+                    firstTokenTimeoutMs = firstTokenBudget,
+                    onResetStream = onResetStream,
+                    onTokenAccumulated = onTokenAccumulated
+                )
             }
         }
     }

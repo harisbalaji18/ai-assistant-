@@ -1053,27 +1053,29 @@
     renderSidebarChats();
     renderChatView();
 
-    if (isCloudActive()) {
-      try {
-        if (isNewChat) {
-          await cloudSync.createConversation({
-            id: chat.id,
-            title: chat.title,
-            modeId: activePreset,
-            customLlmId: activeLlmId,
-          });
-        }
-        await cloudSync.appendMessage(chat.id, userMsg, {
-          modeId: activePreset,
-          customLlmId: activeLlmId,
-          messageCount: chat.messages.length,
-        });
-      } catch {
-        showToast("Could not sync message to cloud.");
-      }
-    }
+    const cloudSyncPromise = isCloudActive()
+      ? (async () => {
+          try {
+            if (isNewChat) {
+              await cloudSync.createConversation({
+                id: chat.id,
+                title: chat.title,
+                modeId: activePreset,
+                customLlmId: activeLlmId,
+              });
+            }
+            await cloudSync.appendMessage(chat.id, userMsg, {
+              modeId: activePreset,
+              customLlmId: activeLlmId,
+              messageCount: chat.messages.length,
+            });
+          } catch {
+            showToast("Could not sync message to cloud.");
+          }
+        })()
+      : Promise.resolve();
 
-    await requestAiReply(chat, llm, attached);
+    await requestAiReply(chat, llm, attached, cloudSyncPromise);
   }
 
   async function regenerateLastReply() {
@@ -1108,7 +1110,7 @@
     await requestAiReply(chat, getActiveLlm(), null);
   }
 
-  async function requestAiReply(chat, llm, attachedImage) {
+  async function requestAiReply(chat, llm, attachedImage, pendingCloudSync = Promise.resolve()) {
     const controller = new AbortController();
     activeAbortController = controller;
     setLoadingState(true, false);
@@ -1185,6 +1187,35 @@
         throw new Error(data.error || `Server error (${response.status})`);
       }
 
+      const processSseLine = (rawLine) => {
+        const line = rawLine.trim();
+        if (!line.startsWith("data:")) return;
+        const jsonStr = line.slice(5).trim();
+        if (!jsonStr || jsonStr === "[DONE]") return;
+        let evt;
+        try {
+          evt = JSON.parse(jsonStr);
+        } catch {
+          return;
+        }
+        if (evt.error) {
+          throw new Error(evt.error);
+        }
+        if (evt.modelUsed) {
+          streamingMsg.modelUsed = evt.modelUsed;
+        }
+        if (typeof evt.delta === "string" && evt.delta.length > 0) {
+          if (!appendedStreamingMsg) {
+            appendedStreamingMsg = true;
+            chat.messages.push(streamingMsg);
+            setLoadingState(true, true);
+            renderChatView();
+          }
+          streamingMsg.text += evt.delta;
+          scheduleFlush();
+        }
+      };
+
       if (contentType.includes("text/event-stream") && response.body) {
         const reader = response.body.getReader();
         const decoder = new TextDecoder();
@@ -1199,33 +1230,12 @@
           buffer = lines.pop() || "";
 
           for (const rawLine of lines) {
-            const line = rawLine.trim();
-            if (!line.startsWith("data:")) continue;
-            const jsonStr = line.slice(5).trim();
-            if (!jsonStr) continue;
-            let evt;
-            try {
-              evt = JSON.parse(jsonStr);
-            } catch {
-              continue;
-            }
-            if (evt.error) {
-              throw new Error(evt.error);
-            }
-            if (evt.modelUsed) {
-              streamingMsg.modelUsed = evt.modelUsed;
-            }
-            if (typeof evt.delta === "string" && evt.delta.length > 0) {
-              if (!appendedStreamingMsg) {
-                appendedStreamingMsg = true;
-                chat.messages.push(streamingMsg);
-                setLoadingState(true, true);
-                renderChatView();
-              }
-              streamingMsg.text += evt.delta;
-              scheduleFlush();
-            }
+            processSseLine(rawLine);
           }
+        }
+        buffer += decoder.decode();
+        if (buffer.trim()) {
+          processSseLine(buffer);
         }
       } else {
         const data = await response.json().catch(() => ({}));
@@ -1238,6 +1248,28 @@
         chat.messages.push(streamingMsg);
       }
 
+      // Unary fallback if SSE finished with zero deltas (e.g. proxy buffering cut stream short)
+      if ((!appendedStreamingMsg || !streamingMsg.text.trim()) && !controller.signal.aborted) {
+        const fallbackRes = await fetch("/api/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ...body, stream: false }),
+          signal: controller.signal,
+        });
+        const fallbackData = await fallbackRes.json().catch(() => ({}));
+        if (!fallbackRes.ok || !fallbackData.reply) {
+          throw new Error(
+            fallbackData.error || "The AI returned an empty reply. Please try again."
+          );
+        }
+        streamingMsg.text = fallbackData.reply;
+        streamingMsg.modelUsed = fallbackData.modelUsed || "";
+        if (!appendedStreamingMsg) {
+          appendedStreamingMsg = true;
+          chat.messages.push(streamingMsg);
+        }
+      }
+
       if (!appendedStreamingMsg || !streamingMsg.text.trim()) {
         throw new Error("The AI returned an empty reply. Please try again.");
       }
@@ -1248,6 +1280,7 @@
       if (isCloudActive()) {
         cloudMessagesCache.set(chat.id, chat.messages);
         try {
+          await pendingCloudSync;
           await cloudSync.appendMessage(chat.id, streamingMsg, {
             modeId: activePreset,
             customLlmId: activeLlmId,

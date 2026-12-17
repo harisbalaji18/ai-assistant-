@@ -1,11 +1,7 @@
 "use strict";
 
 const GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models";
-const BUILDER_MODELS = [
-  "gemini-4-hydrogen",
-  "gemini-3.5-flash-lite",
-  "gemini-2.5-flash",
-];
+const BUILDER_MODELS = ["gemini-2.5-flash", "gemini-2.5-flash-lite"];
 
 function parseJsonBody(req) {
   if (!req.body) return {};
@@ -73,12 +69,8 @@ function buildPayloadForModel(idea, model) {
     temperature: 0.65,
     responseMimeType: "application/json",
     responseSchema: BLUEPRINT_SCHEMA,
+    thinkingConfig: { thinkingBudget: 0 },
   };
-  if (model === "gemini-4-hydrogen") {
-    generationConfig.thinkingConfig = { thinkingLevel: "LOW" };
-  } else if (model === "gemini-3.5-flash-lite") {
-    generationConfig.thinkingConfig = { thinkingLevel: "MINIMAL" };
-  }
   return {
     contents: [
       {
@@ -120,10 +112,11 @@ module.exports = async function handler(req, res) {
 
   let lastError = "Could not generate a custom LLM blueprint right now.";
 
-  for (const model of BUILDER_MODELS) {
+  for (let idx = 0; idx < BUILDER_MODELS.length; idx++) {
+    const model = BUILDER_MODELS[idx];
     try {
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 22000);
+      const timeout = setTimeout(() => controller.abort(), idx === 0 ? 15000 : 10000);
       const response = await fetch(`${GEMINI_BASE_URL}/${model}:generateContent`, {
         method: "POST",
         headers: {
