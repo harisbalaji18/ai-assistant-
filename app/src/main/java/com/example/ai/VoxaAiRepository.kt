@@ -55,6 +55,10 @@ class VoxaAiRepository(
     @Volatile
     private var appCheckReadyThisSession: Boolean = false
 
+    fun invalidateAppCheckSessionCache() {
+        appCheckReadyThisSession = false
+    }
+
     private var cachedSignature: String? = null
     private var cachedPrimary: GenerativeModel? = null
     private var cachedFallback: GenerativeModel? = null

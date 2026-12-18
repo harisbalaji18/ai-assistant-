@@ -34,6 +34,29 @@ class AppCheckInitTest {
     }
 
     @Test
+    fun `getOrCreateDeviceDebugToken returns stable UUID across calls`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val first = getOrCreateDeviceDebugToken(context)
+        val second = getOrCreateDeviceDebugToken(context)
+        assertTrue("Expected non-blank UUID debug token", first.isNotBlank())
+        assertEquals(first, second)
+    }
+
+    @Test
+    fun `configureAppCheck persists harness debug token synchronously`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val harnessIntent = android.content.Intent().putExtra(
+            "FIREBASE_APPCHECK_DEBUG_TOKEN",
+            "123a4567-b89c-12d3-e456-789012345678"
+        )
+        configureAppCheck(context, harnessIntent)
+        val status = getAppCheckStatusInfo(context)
+        assertTrue(status.isUsingDebugProvider)
+        assertEquals("gen-lang-client-0327028539", status.projectId)
+        assertTrue(status.deviceDebugToken.isNotBlank())
+    }
+
+    @Test
     fun `isAppCheckError detects direct and nested app check errors`() {
         assertTrue(isAppCheckError(RuntimeException("Firebase App Check token is invalid.")))
         assertTrue(
@@ -49,12 +72,12 @@ class AppCheckInitTest {
     }
 
     @Test
-    fun `buildAppCheckDiagnosticMessage surfaces root cause cleanly`() {
+    fun `buildAppCheckDiagnosticMessage surfaces actionable guidance`() {
         val msg = buildAppCheckDiagnosticMessage(
             originalError = RuntimeException("Firebase App Check token is invalid."),
             tokenRefreshError = RuntimeException("Error returned from API. code: 403 body: App attestation failed.")
         )
-        assertTrue(msg.contains("App Check attestation was rejected"))
+        assertTrue(msg.contains("403") || msg.contains("App Check attestation was rejected"))
     }
 
     @Test

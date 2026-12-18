@@ -14,8 +14,8 @@ module.exports = async function handler(req, res) {
   return res.status(200).json({
     ok: true,
     aiConfigured: configured,
-    appVersion: "1.4",
-    apkPath: "/downloads/Voxa-v1.4.apk",
+    appVersion: "1.6",
+    apkPath: "/downloads/Voxa-v1.6.apk",
     apkSizeLabel: "26.6 MB",
     firebaseWebConfig: {
       apiKey:

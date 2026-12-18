@@ -97,6 +97,7 @@ fun VoiceModeScreen(
     onRetryFailedPrompt: () -> Unit,
     onUpdateSpeechRate: (Float) -> Unit,
     onOpenChatTab: () -> Unit,
+    onFixAppCheckClick: () -> Unit = {},
     onDismissError: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -465,6 +466,14 @@ fun VoiceModeScreen(
                                 color = MaterialTheme.colorScheme.onErrorContainer,
                                 modifier = Modifier.weight(1f)
                             )
+                            if (uiState.isAppCheckError) {
+                                TextButton(
+                                    onClick = onFixAppCheckClick,
+                                    modifier = Modifier.testTag("voice_fix_app_check_button")
+                                ) {
+                                    Text(stringResource(R.string.fix_app_check_action))
+                                }
+                            }
                             if (uiState.lastFailedPrompt != null) {
                                 TextButton(onClick = onRetryFailedPrompt) {
                                     Icon(
@@ -475,7 +484,7 @@ fun VoiceModeScreen(
                                     Spacer(Modifier.width(4.dp))
                                     Text(stringResource(R.string.chat_retry))
                                 }
-                            } else {
+                            } else if (!uiState.isAppCheckError) {
                                 TextButton(onClick = onDismissError) {
                                     Text("OK")
                                 }

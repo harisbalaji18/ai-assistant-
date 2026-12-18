@@ -77,6 +77,7 @@ fun ProfileScreen(
     onTogglePinMemory: (PersonalMemory) -> Unit,
     onDeleteMemory: (String) -> Unit,
     onTestPersonalKnowledge: (UserProfile) -> Unit,
+    onOpenAppCheckSetup: () -> Unit = {},
     onSignOut: () -> Unit,
     onDismissNotice: () -> Unit,
     onDismissError: () -> Unit,
@@ -583,6 +584,25 @@ fun ProfileScreen(
                         },
                         onDelete = { onDeleteMemory(memory.id) }
                     )
+                }
+            }
+
+            item {
+                ProfileSectionCard(title = "App Check & Device Diagnostics") {
+                    Text(
+                        text = "Inspect APK signing certificate fingerprints or register a Firebase App Check debug token for physical phone testing.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    FilledTonalButton(
+                        onClick = onOpenAppCheckSetup,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("open_app_check_diagnostics_button")
+                    ) {
+                        Text("Open App Check Setup")
+                    }
                 }
             }
 

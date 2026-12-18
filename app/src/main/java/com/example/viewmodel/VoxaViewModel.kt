@@ -8,7 +8,12 @@ import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.ai.AppCheckStatusInfo
 import com.example.ai.VoxaAiRepository
+import com.example.ai.applyCustomAppCheckDebugToken
+import com.example.ai.getAppCheckStatusInfo
+import com.example.ai.isAppCheckError
+import com.example.ai.switchToRecaptchaAppCheck
 import com.example.data.ChatHistoryRepository
 import com.example.data.CustomLlmRepository
 import com.example.data.PersonalProfileRepository
@@ -88,12 +93,17 @@ private data class LocalSessionState(
     val attachedImage: Bitmap? = null,
     val isGenerating: Boolean = false,
     val errorMessage: String? = null,
+    val isAppCheckError: Boolean = false,
     val statusNotice: String? = null,
     val isSavingProfile: Boolean = false,
     val lastFailedPrompt: String? = null,
     val lastFailedAudio: Pair<ByteArray, String>? = null,
     val lastVoiceTranscript: String = "",
-    val lastVoiceReply: String = ""
+    val lastVoiceReply: String = "",
+    val showAppCheckDialog: Boolean = false,
+    val isVerifyingAppCheck: Boolean = false,
+    val appCheckDialogError: String? = null,
+    val appCheckStatus: AppCheckStatusInfo? = null
 )
 
 data class VoxaUiState(
@@ -114,6 +124,7 @@ data class VoxaUiState(
     val attachedImage: Bitmap? = null,
     val isGenerating: Boolean = false,
     val errorMessage: String? = null,
+    val isAppCheckError: Boolean = false,
     val statusNotice: String? = null,
     val isSavingProfile: Boolean = false,
     val lastFailedPrompt: String? = null,
@@ -122,6 +133,10 @@ data class VoxaUiState(
     val voiceInputMode: VoiceInputMode = VoiceInputMode.LIVE_SPEECH,
     val lastVoiceTranscript: String = "",
     val lastVoiceReply: String = "",
+    val showAppCheckDialog: Boolean = false,
+    val isVerifyingAppCheck: Boolean = false,
+    val appCheckDialogError: String? = null,
+    val appCheckStatus: AppCheckStatusInfo? = null,
     val voiceState: VoiceControllerState = VoiceControllerState(),
     val profileState: CloudDataState<UserProfile?> = CloudDataState.Loading,
     val memoriesState: CloudDataState<List<PersonalMemory>> = CloudDataState.Loading
@@ -326,6 +341,7 @@ class VoxaViewModel(
             attachedImage = local.attachedImage,
             isGenerating = local.isGenerating,
             errorMessage = local.errorMessage,
+            isAppCheckError = local.isAppCheckError,
             statusNotice = local.statusNotice,
             isSavingProfile = local.isSavingProfile,
             lastFailedPrompt = local.lastFailedPrompt,
@@ -334,6 +350,10 @@ class VoxaViewModel(
             voiceInputMode = effectiveVoiceMode,
             lastVoiceTranscript = local.lastVoiceTranscript,
             lastVoiceReply = local.lastVoiceReply,
+            showAppCheckDialog = local.showAppCheckDialog,
+            isVerifyingAppCheck = local.isVerifyingAppCheck,
+            appCheckDialogError = local.appCheckDialogError,
+            appCheckStatus = local.appCheckStatus,
             voiceState = voice,
             profileState = cloud.profile,
             memoriesState = cloud.memories
@@ -437,7 +457,8 @@ class VoxaViewModel(
                 _localState.update {
                     it.copy(
                         isBuildingLlmBlueprint = false,
-                        errorMessage = e.localizedMessage ?: "Couldn't generate LLM blueprint. Try again."
+                        errorMessage = e.localizedMessage ?: "Couldn't generate LLM blueprint. Try again.",
+                        isAppCheckError = isAppCheckError(e)
                     )
                 }
             }
@@ -548,7 +569,109 @@ class VoxaViewModel(
     }
 
     fun dismissError() {
-        _localState.update { it.copy(errorMessage = null) }
+        _localState.update { it.copy(errorMessage = null, isAppCheckError = false) }
+    }
+
+    fun openAppCheckDialog() {
+        val status = getAppCheckStatusInfo(appContext)
+        _localState.update {
+            it.copy(
+                showAppCheckDialog = true,
+                appCheckStatus = status,
+                appCheckDialogError = null,
+                isVerifyingAppCheck = false
+            )
+        }
+    }
+
+    fun dismissAppCheckDialog() {
+        _localState.update {
+            it.copy(
+                showAppCheckDialog = false,
+                appCheckDialogError = null,
+                isVerifyingAppCheck = false
+            )
+        }
+    }
+
+    fun applyAppCheckDebugToken(rawToken: String) {
+        if (_localState.value.isVerifyingAppCheck) return
+        _localState.update { it.copy(isVerifyingAppCheck = true, appCheckDialogError = null) }
+        viewModelScope.launch {
+            val result = applyCustomAppCheckDebugToken(appContext, rawToken)
+            val refreshedStatus = getAppCheckStatusInfo(appContext)
+            result.fold(
+                onSuccess = {
+                    aiRepository.invalidateAppCheckSessionCache()
+                    val hasPendingRetry = _localState.value.lastFailedPrompt != null
+                    _localState.update {
+                        it.copy(
+                            isVerifyingAppCheck = false,
+                            showAppCheckDialog = false,
+                            appCheckDialogError = null,
+                            appCheckStatus = refreshedStatus,
+                            errorMessage = null,
+                            isAppCheckError = false,
+                            statusNotice = if (hasPendingRetry) {
+                                "App Check verified! Retrying your question…"
+                            } else {
+                                "App Check Debug Token activated and verified!"
+                            }
+                        )
+                    }
+                    if (hasPendingRetry) {
+                        retryLastFailedPrompt()
+                    }
+                },
+                onFailure = { err ->
+                    _localState.update {
+                        it.copy(
+                            isVerifyingAppCheck = false,
+                            appCheckStatus = refreshedStatus,
+                            appCheckDialogError = err.localizedMessage ?: "Debug token verification failed."
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun switchToRecaptchaAndVerify() {
+        if (_localState.value.isVerifyingAppCheck) return
+        _localState.update { it.copy(isVerifyingAppCheck = true, appCheckDialogError = null) }
+        viewModelScope.launch {
+            val result = switchToRecaptchaAppCheck(appContext)
+            val refreshedStatus = getAppCheckStatusInfo(appContext)
+            result.fold(
+                onSuccess = {
+                    aiRepository.invalidateAppCheckSessionCache()
+                    val hasPendingRetry = _localState.value.lastFailedPrompt != null
+                    _localState.update {
+                        it.copy(
+                            isVerifyingAppCheck = false,
+                            showAppCheckDialog = false,
+                            appCheckDialogError = null,
+                            appCheckStatus = refreshedStatus,
+                            errorMessage = null,
+                            isAppCheckError = false,
+                            statusNotice = "reCAPTCHA App Check verified!"
+                        )
+                    }
+                    if (hasPendingRetry) {
+                        retryLastFailedPrompt()
+                    }
+                },
+                onFailure = { err ->
+                    _localState.update {
+                        it.copy(
+                            isVerifyingAppCheck = false,
+                            appCheckStatus = refreshedStatus,
+                            appCheckDialogError = err.localizedMessage ?: "reCAPTCHA verification failed."
+                        )
+                    }
+                }
+            )
+        }
     }
 
     fun dismissStatusNotice() {
@@ -1051,6 +1174,7 @@ class VoxaViewModel(
                 messages = updatedMsgs,
                 isGenerating = true,
                 errorMessage = null,
+                isAppCheckError = false,
                 statusNotice = null,
                 lastFailedPrompt = null,
                 lastFailedAudio = null,
@@ -1147,6 +1271,7 @@ class VoxaViewModel(
                     it.copy(
                         isGenerating = false,
                         errorMessage = e.localizedMessage ?: "Couldn't reach Gemini AI. Please try again.",
+                        isAppCheckError = isAppCheckError(e),
                         lastFailedPrompt = prompt,
                         lastFailedAudio = attachedAudio
                     )

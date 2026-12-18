@@ -70,6 +70,7 @@ import com.example.data.CustomLlmRepository
 import com.example.data.PersonalProfileRepository
 import com.example.data.UserPreferencesRepository
 import com.example.model.AppDestination
+import com.example.ui.components.AppCheckSetupDialog
 import com.example.ui.components.ChatHistoryDrawerSheet
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.ChatScreen
@@ -435,6 +436,7 @@ private fun VoxaAuthenticatedApp(
                         onRememberMessage = viewModel::quickRememberFromChat,
                         onNotifyCopied = { viewModel.showStatusNotice(copiedMessage) },
                         onRetryClick = viewModel::retryLastFailedPrompt,
+                        onFixAppCheckClick = viewModel::openAppCheckDialog,
                         onDismissError = viewModel::dismissError,
                         onDismissNotice = viewModel::dismissStatusNotice,
                         onOpenVoiceStudio = { viewModel.selectDestination(AppDestination.VOICE) },
@@ -465,6 +467,7 @@ private fun VoxaAuthenticatedApp(
                         onRetryFailedPrompt = viewModel::retryLastFailedPrompt,
                         onUpdateSpeechRate = viewModel::updateSpeechRate,
                         onOpenChatTab = { viewModel.selectDestination(AppDestination.CHAT) },
+                        onFixAppCheckClick = viewModel::openAppCheckDialog,
                         onDismissError = viewModel::dismissError
                     )
 
@@ -479,6 +482,7 @@ private fun VoxaAuthenticatedApp(
                         onTogglePinMemory = viewModel::toggleMemoryPinned,
                         onDeleteMemory = viewModel::deleteMemory,
                         onTestPersonalKnowledge = viewModel::saveProfileAndTestInChat,
+                        onOpenAppCheckSetup = viewModel::openAppCheckDialog,
                         onSignOut = {
                             viewModel.onSignedOutCleanup()
                             signOutFromVoxa(credentialManager, scope)
@@ -502,6 +506,20 @@ private fun VoxaAuthenticatedApp(
                         onDismissError = viewModel::dismissError,
                         onDismissNotice = viewModel::dismissStatusNotice
                     )
+                }
+
+                if (uiState.showAppCheckDialog) {
+                    uiState.appCheckStatus?.let { status ->
+                        AppCheckSetupDialog(
+                            status = status,
+                            isVerifying = uiState.isVerifyingAppCheck,
+                            dialogError = uiState.appCheckDialogError,
+                            onApplyDebugToken = viewModel::applyAppCheckDebugToken,
+                            onSwitchToRecaptcha = viewModel::switchToRecaptchaAndVerify,
+                            onCopiedToken = { viewModel.showStatusNotice(copiedMessage) },
+                            onDismiss = viewModel::dismissAppCheckDialog
+                        )
+                    }
                 }
             }
         }

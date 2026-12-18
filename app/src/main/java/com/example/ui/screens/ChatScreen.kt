@@ -134,6 +134,7 @@ fun ChatScreen(
     onRememberMessage: (String) -> Unit,
     onNotifyCopied: () -> Unit,
     onRetryClick: () -> Unit,
+    onFixAppCheckClick: () -> Unit = {},
     onDismissError: () -> Unit,
     onDismissNotice: () -> Unit,
     onOpenVoiceStudio: () -> Unit,
@@ -220,6 +221,14 @@ fun ChatScreen(
                             color = MaterialTheme.colorScheme.onErrorContainer,
                             modifier = Modifier.weight(1f)
                         )
+                        if (uiState.isAppCheckError) {
+                            TextButton(
+                                onClick = onFixAppCheckClick,
+                                modifier = Modifier.testTag("chat_fix_app_check_button")
+                            ) {
+                                Text(stringResource(R.string.fix_app_check_action))
+                            }
+                        }
                         if (uiState.lastFailedPrompt != null) {
                             TextButton(
                                 onClick = onRetryClick,
@@ -242,7 +251,7 @@ fun ChatScreen(
                             ) {
                                 Text(stringResource(R.string.voice_mode_record_audio))
                             }
-                        } else {
+                        } else if (!uiState.isAppCheckError) {
                             TextButton(onClick = onDismissError) {
                                 Text("OK")
                             }

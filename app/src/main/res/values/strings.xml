@@ -89,4 +89,6 @@
     <string name="llm_auto_building">Designing your LLM…</string>
     <string name="chat_quick_create_llm">Create New LLM</string>
     <string name="drawer_my_llms">MY CUSTOM LLMs</string>
+    <string name="voxa_web_client_id" translatable="false">577022421772-57fsq2dboon6r3antqsemg4249um29un.apps.googleusercontent.com</string>
+    <string name="fix_app_check_action">Fix App Check</string>
 </resources>
