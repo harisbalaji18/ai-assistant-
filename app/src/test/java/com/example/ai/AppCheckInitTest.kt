@@ -107,6 +107,26 @@ class AppCheckInitTest {
     }
 
     @Test
+    fun `configureAppCheck clears stale cooldown when upgrading schema version`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val metaPrefs = context.getSharedPreferences("voxa_appcheck_meta", Context.MODE_PRIVATE)
+        val futureCooldown = System.currentTimeMillis() + 60_000L
+        metaPrefs.edit()
+            .putInt("app_check_schema_version", 1)
+            .putLong("cooldown_until_ms", futureCooldown)
+            .putString("last_error_msg", "Too many attempts.")
+            .commit()
+
+        configureAppCheck(context, Intent())
+
+        assertEquals(0L, getAppCheckCooldownRemainingMs(context))
+        assertEquals(2, metaPrefs.getInt("app_check_schema_version", 0))
+        val status = getAppCheckStatusInfo(context)
+        assertFalse(status.isRateLimited)
+        assertEquals(0, status.cooldownRemainingSeconds)
+    }
+
+    @Test
     fun `buildAppCheckDiagnosticMessage surfaces actionable guidance for 403 and backoff`() {
         val msg403 = buildAppCheckDiagnosticMessage(
             originalError = RuntimeException("Firebase App Check token is invalid."),

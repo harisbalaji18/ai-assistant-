@@ -33,6 +33,9 @@ private const val KEY_DEVICE_DEBUG_UUID = "device_debug_uuid"
 private const val KEY_ACTIVE_PROVIDER = "active_provider"
 private const val KEY_COOLDOWN_UNTIL_MS = "cooldown_until_ms"
 private const val KEY_LAST_ERROR_MSG = "last_error_msg"
+private const val KEY_APP_CHECK_SCHEMA_VERSION = "app_check_schema_version"
+private const val CURRENT_SCHEMA_VERSION = 2
+
 private const val PROVIDER_DEBUG = "debug"
 private const val PROVIDER_RECAPTCHA = "recaptcha"
 
@@ -130,13 +133,22 @@ fun configureAppCheck(context: Context, intent: Intent?) {
             Context.MODE_PRIVATE
         )
 
-        val storedError = metaPrefs.getString(KEY_LAST_ERROR_MSG, null)
-        if (!storedError.isNullOrBlank() && lastAppCheckErrorMessage.isNullOrBlank()) {
-            lastAppCheckErrorMessage = storedError
-        }
-        val storedCooldown = metaPrefs.getLong(KEY_COOLDOWN_UNTIL_MS, 0L)
-        if (storedCooldown > inMemoryCooldownUntilMs) {
-            inMemoryCooldownUntilMs = storedCooldown
+        // One-time cleanup when upgrading from older builds so stale backoff timers or
+        // auto-generated debug secrets never linger across updates.
+        val savedSchema = metaPrefs.getInt(KEY_APP_CHECK_SCHEMA_VERSION, 0)
+        if (savedSchema < CURRENT_SCHEMA_VERSION) {
+            clearAppCheckCooldown(appContext)
+            tokenPrefs.edit().clear().commit()
+            metaPrefs.edit().putInt(KEY_APP_CHECK_SCHEMA_VERSION, CURRENT_SCHEMA_VERSION).commit()
+        } else {
+            val storedError = metaPrefs.getString(KEY_LAST_ERROR_MSG, null)
+            if (!storedError.isNullOrBlank() && lastAppCheckErrorMessage.isNullOrBlank()) {
+                lastAppCheckErrorMessage = storedError
+            }
+            val storedCooldown = metaPrefs.getLong(KEY_COOLDOWN_UNTIL_MS, 0L)
+            if (storedCooldown > inMemoryCooldownUntilMs) {
+                inMemoryCooldownUntilMs = storedCooldown
+            }
         }
 
         if (BuildConfig.DEBUG) {
@@ -164,9 +176,10 @@ fun configureAppCheck(context: Context, intent: Intent?) {
                         .putString(KEY_ACTIVE_PROVIDER, PROVIDER_DEBUG)
                         .commit()
 
+                    // Disable SDK background auto-refresh loop to prevent silent retry storms.
                     FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
                         DebugAppCheckProviderFactory.getInstance(),
-                        true
+                        false
                     )
                     installedProviderMode = PROVIDER_DEBUG
                     lastAppCheckErrorMessage = null
@@ -178,7 +191,7 @@ fun configureAppCheck(context: Context, intent: Intent?) {
                     if (installedProviderMode != PROVIDER_DEBUG) {
                         FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
                             DebugAppCheckProviderFactory.getInstance(),
-                            true
+                            false
                         )
                         installedProviderMode = PROVIDER_DEBUG
                     }
@@ -202,7 +215,7 @@ fun configureAppCheck(context: Context, intent: Intent?) {
                     if (switchedOrChanged || installedProviderMode != PROVIDER_DEBUG) {
                         FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
                             DebugAppCheckProviderFactory.getInstance(),
-                            true
+                            false
                         )
                         installedProviderMode = PROVIDER_DEBUG
                     }
@@ -275,7 +288,7 @@ private fun installFallbackDebugProvider(
     if (installedProviderMode != PROVIDER_DEBUG) {
         FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
             DebugAppCheckProviderFactory.getInstance(),
-            true
+            false
         )
         installedProviderMode = PROVIDER_DEBUG
     }
@@ -312,12 +325,14 @@ internal fun resolveRecaptchaSiteKey(context: Context): String? {
 private fun installRecaptchaProvider(context: Context, forceReinstall: Boolean = false): Boolean {
     val siteKey = resolveRecaptchaSiteKey(context) ?: return false
     if (forceReinstall || installedProviderMode != PROVIDER_RECAPTCHA) {
+        // Explicit isTokenAutoRefreshEnabled = false prevents TokenRefreshManager from firing
+        // runaway background retries that trigger "Too many attempts." lockouts.
         FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
             RecaptchaAppCheckProviderFactory.getInstance(siteKey),
-            true
+            false
         )
         installedProviderMode = PROVIDER_RECAPTCHA
-        Log.d(TAG, "RecaptchaAppCheckProviderFactory installed (forceReinstall=$forceReinstall).")
+        Log.d(TAG, "RecaptchaAppCheckProviderFactory installed (forceReinstall=$forceReinstall, autoRefresh=false).")
     }
     return true
 }
@@ -465,6 +480,7 @@ suspend fun applyCustomAppCheckDebugToken(context: Context, rawToken: String): R
                 .putString(KEY_USER_DEBUG_TOKEN, cleaned)
                 .putString(KEY_DEVICE_DEBUG_UUID, cleaned)
                 .putString(KEY_ACTIVE_PROVIDER, PROVIDER_DEBUG)
+                .putInt(KEY_APP_CHECK_SCHEMA_VERSION, CURRENT_SCHEMA_VERSION)
                 .commit()
 
             if (tokenOrProviderChanged) {
@@ -473,7 +489,7 @@ suspend fun applyCustomAppCheckDebugToken(context: Context, rawToken: String): R
 
             FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
                 DebugAppCheckProviderFactory.getInstance(),
-                true
+                false
             )
             installedProviderMode = PROVIDER_DEBUG
 
@@ -494,9 +510,9 @@ suspend fun applyCustomAppCheckDebugToken(context: Context, rawToken: String): R
             val lower = msg.lowercase()
             val helpful = when {
                 isAppCheckRateLimitError(e) ->
-                    "Firebase temporarily paused App Check requests (Too many attempts). Wait about 60 seconds, register this UUID in Firebase Console first, or switch to reCAPTCHA Enterprise."
+                    "Firebase temporarily paused App Check requests (Too many attempts). Wait about 60 seconds, register this UUID in Firebase Console first, or switch to reCAPTCHA Enterprise. ($msg)"
                 "403" in lower || "attestation" in lower ->
-                    "Token not yet allowed by Firebase. In Firebase Console go to Security → App Check → Apps → com.aistudio.voxaassistant.qwkzmp → ⋮ → Manage debug tokens → Add debug token, paste this UUID and Save, then tap Verify & Activate."
+                    "Token not yet allowed by Firebase. In Firebase Console go to Security → App Check → Apps → com.aistudio.voxaassistant.qwkzmp → ⋮ → Manage debug tokens → Add debug token, paste this UUID and Save, then tap Verify Debug Token."
                 else ->
                     msg.ifBlank { "Debug token verification failed." }
             }
@@ -540,6 +556,7 @@ suspend fun switchToRecaptchaAppCheck(context: Context): Result<String> {
                 .remove(KEY_DEVICE_DEBUG_UUID)
                 .putBoolean(KEY_HAS_HARNESS_DEBUG_TOKEN, false)
                 .putString(KEY_ACTIVE_PROVIDER, PROVIDER_RECAPTCHA)
+                .putInt(KEY_APP_CHECK_SCHEMA_VERSION, CURRENT_SCHEMA_VERSION)
                 .commit()
 
             if (switchingFromOtherProvider) {
@@ -552,7 +569,7 @@ suspend fun switchToRecaptchaAppCheck(context: Context): Result<String> {
                 )
             }
 
-            val token = FirebaseAppCheck.getInstance().getAppCheckToken(true).await()
+            val token = FirebaseAppCheck.getInstance().getAppCheckToken(false).await()
             if (token.token.isBlank()) {
                 val err = IllegalStateException("reCAPTCHA returned an empty App Check token.")
                 recordAppCheckFailure(appContext, err)
@@ -564,10 +581,11 @@ suspend fun switchToRecaptchaAppCheck(context: Context): Result<String> {
         } catch (e: Exception) {
             recordAppCheckFailure(context, e)
             Log.e(TAG, "switchToRecaptchaAppCheck failed", e)
+            val rawDetail = e.localizedMessage ?: e.javaClass.simpleName
             val msg = if (isAppCheckRateLimitError(e)) {
-                "Firebase temporarily paused App Check requests (Too many attempts). Wait about 60 seconds and try again."
+                "Firebase temporarily paused App Check requests (Too many attempts). Wait about 60 seconds and try again. ($rawDetail)"
             } else {
-                e.localizedMessage ?: "reCAPTCHA verification failed."
+                rawDetail
             }
             Result.failure(IllegalStateException(msg, e))
         }
@@ -692,9 +710,9 @@ internal fun buildAppCheckDiagnosticMessage(
     return when {
         isAppCheckRateLimitError(primary) || "too many attempts" in lower ->
             if (isUsingDebugProvider) {
-                "App Check hit rate limit (Too many attempts). Tap \"Fix App Check\" to switch to reCAPTCHA Enterprise (recommended for phones) or wait 60s after registering your debug token."
+                "App Check hit rate limit (Too many attempts). Tap \"Fix App Check\" to switch to reCAPTCHA Enterprise or wait 60s after registering your debug token."
             } else {
-                "App Check hit rate limit (Too many attempts). Please wait about 60 seconds before tapping Retry."
+                "App Check hit rate limit (Too many attempts). Wait about 60 seconds, then tap Retry (or tap Fix App Check for Debug Token override)."
             }
         "network" in lower || "timeout" in lower || "unable to resolve host" in lower ->
             "Could not verify App Check over your network. Check your internet connection and tap Retry."

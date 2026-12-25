@@ -357,6 +357,7 @@ class VoxaAiRepository(
             )
         }
 
+        var preflightTimedOut = false
         if (!appCheckReadyThisSession) {
             // Single-flight preflight check with realistic timeout for reCAPTCHA attestation.
             // If it fails explicitly, abort immediately instead of firing a second failing call in block().
@@ -365,6 +366,7 @@ class VoxaAiRepository(
             }
             when {
                 initialResult == null -> {
+                    preflightTimedOut = true
                     Log.w(TAG, "App Check preflight timed out after ${APP_CHECK_PREFLIGHT_MS}ms; attempting request once.")
                 }
                 initialResult.isSuccess -> {
@@ -392,8 +394,8 @@ class VoxaAiRepository(
                 throw e
             }
             appCheckReadyThisSession = false
-            // Never trigger forceRefresh when Firebase already rejected requests with rate-limit backoff.
-            if (isAppCheckRateLimitError(e) || getAppCheckCooldownRemainingMs(appContext) > 0L) {
+            // Never trigger forceRefresh when rate-limited or after a preflight timeout.
+            if (preflightTimedOut || isAppCheckRateLimitError(e) || getAppCheckCooldownRemainingMs(appContext) > 0L) {
                 recordAppCheckFailure(appContext, e)
                 throw IllegalStateException(
                     buildAppCheckDiagnosticMessage(e, null, usingDebug),

@@ -231,6 +231,7 @@
               lastMessagePreview: d.lastMessagePreview || "",
               modeId: d.modeId || "balanced",
               llmId: d.customLlmId ? String(d.customLlmId) : "default",
+              pinned: Boolean(d.pinned),
               messageCount: Number(d.messageCount) || 0,
               updatedAt: timestampToMillis(d.updatedAt),
               isCloud: true,
@@ -451,6 +452,8 @@
         assistantName: "Voxa",
         imagePreviewUrl: thumbB64 ? `data:image/jpeg;base64,${thumbB64}` : null,
         hasImageAttachment: Boolean(d.hasImageAttachment),
+        attachmentName: typeof d.attachmentName === "string" ? d.attachmentName : null,
+        citations: Array.isArray(d.citations) ? d.citations : [],
         createdAt: timestampToMillis(d.createdAt),
       };
     });
