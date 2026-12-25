@@ -13,6 +13,8 @@ import com.google.firebase.appcheck.debug.DebugAppCheckProviderFactory
 import com.google.firebase.appcheck.recaptcha.RecaptchaAppCheckProviderFactory
 import java.security.MessageDigest
 import java.util.UUID
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.tasks.await
 
 private const val TAG = "AppCheckInit"
@@ -29,15 +31,31 @@ private const val KEY_HAS_HARNESS_DEBUG_TOKEN = "has_harness_debug_token"
 private const val KEY_USER_DEBUG_TOKEN = "user_debug_token"
 private const val KEY_DEVICE_DEBUG_UUID = "device_debug_uuid"
 private const val KEY_ACTIVE_PROVIDER = "active_provider"
+private const val KEY_COOLDOWN_UNTIL_MS = "cooldown_until_ms"
+private const val KEY_LAST_ERROR_MSG = "last_error_msg"
 private const val PROVIDER_DEBUG = "debug"
 private const val PROVIDER_RECAPTCHA = "recaptcha"
+
+private const val RATE_LIMIT_COOLDOWN_MS = 60_000L
+private const val FAILURE_COOLDOWN_MS = 15_000L
+
+private val tokenFetchMutex = Mutex()
 
 @Volatile
 private var installedProviderMode: String? = null
 
 @Volatile
+private var inMemoryCooldownUntilMs: Long = 0L
+
+@Volatile
 var lastAppCheckErrorMessage: String? = null
     private set
+
+class AppCheckBackoffException(
+    val remainingSeconds: Int,
+    message: String,
+    cause: Throwable? = null
+) : IllegalStateException(message, cause)
 
 data class AppCheckStatusInfo(
     val activeProviderLabel: String,
@@ -49,8 +67,12 @@ data class AppCheckStatusInfo(
     val apkSigningSha256: String,
     val deviceDebugToken: String,
     val hasCustomUserDebugToken: Boolean,
-    val lastError: String?
-)
+    val lastError: String?,
+    val cooldownRemainingSeconds: Int = 0
+) {
+    val isRateLimited: Boolean
+        get() = cooldownRemainingSeconds > 0
+}
 
 /**
  * Ensures the default [FirebaseApp] is initialized before any Auth, Firestore, App Check,
@@ -108,10 +130,20 @@ fun configureAppCheck(context: Context, intent: Intent?) {
             Context.MODE_PRIVATE
         )
 
+        val storedError = metaPrefs.getString(KEY_LAST_ERROR_MSG, null)
+        if (!storedError.isNullOrBlank() && lastAppCheckErrorMessage.isNullOrBlank()) {
+            lastAppCheckErrorMessage = storedError
+        }
+        val storedCooldown = metaPrefs.getLong(KEY_COOLDOWN_UNTIL_MS, 0L)
+        if (storedCooldown > inMemoryCooldownUntilMs) {
+            inMemoryCooldownUntilMs = storedCooldown
+        }
+
         if (BuildConfig.DEBUG) {
             val intentDebugToken = intent?.getStringExtra(DEBUG_TOKEN_EXTRA)?.trim()
             val persistedDebugSecret = debugPrefs.getString(DEBUG_SECRET_KEY, null)?.trim()
             val userDebugToken = metaPrefs.getString(KEY_USER_DEBUG_TOKEN, null)?.trim()
+            val hasHarnessToken = metaPrefs.getBoolean(KEY_HAS_HARNESS_DEBUG_TOKEN, false)
             val storedMode = metaPrefs.getString(KEY_ACTIVE_PROVIDER, null)
 
             when {
@@ -119,11 +151,13 @@ fun configureAppCheck(context: Context, intent: Intent?) {
                     // 2a. Emulator / harness launch: persist registered debug token synchronously.
                     // CRITICAL: Must use commit() instead of apply() so the secret is written
                     // synchronously before DebugAppCheckProviderFactory reads it.
+                    val tokenChanged = storedMode != PROVIDER_DEBUG || persistedDebugSecret != intentDebugToken
                     debugPrefs.edit()
                         .putString(DEBUG_SECRET_KEY, intentDebugToken)
                         .commit()
-                    if (storedMode != PROVIDER_DEBUG || persistedDebugSecret != intentDebugToken) {
+                    if (tokenChanged) {
                         tokenPrefs.edit().clear().commit()
+                        clearAppCheckCooldown(appContext)
                     }
                     metaPrefs.edit()
                         .putBoolean(KEY_HAS_HARNESS_DEBUG_TOKEN, true)
@@ -139,7 +173,7 @@ fun configureAppCheck(context: Context, intent: Intent?) {
                     Log.d(TAG, "DebugAppCheckProviderFactory installed with harness debug token.")
                 }
 
-                metaPrefs.getBoolean(KEY_HAS_HARNESS_DEBUG_TOKEN, false) && !persistedDebugSecret.isNullOrEmpty() -> {
+                hasHarnessToken && !persistedDebugSecret.isNullOrEmpty() -> {
                     // 2b. Subsequent cold launch inside emulator where harness token was already stored
                     if (installedProviderMode != PROVIDER_DEBUG) {
                         FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
@@ -151,23 +185,15 @@ fun configureAppCheck(context: Context, intent: Intent?) {
                     Log.d(TAG, "DebugAppCheckProviderFactory installed with persisted harness token.")
                 }
 
-                storedMode == PROVIDER_RECAPTCHA && userDebugToken.isNullOrEmpty() -> {
-                    // 2c. User explicitly switched to reCAPTCHA Enterprise in diagnostics
-                    if (installRecaptchaProvider(appContext, forceReinstall = false)) {
-                        prewarmAppCheckToken(forceRefresh = false)
-                    } else {
-                        installDefaultDebugProvider(appContext, debugPrefs, tokenPrefs, metaPrefs)
-                    }
-                }
-
                 !userDebugToken.isNullOrEmpty() -> {
-                    // 2d. User-entered Firebase Console App Check debug token
+                    // 2c. User explicitly entered and saved a custom Firebase Console debug token
                     val switchedOrChanged = storedMode != PROVIDER_DEBUG || persistedDebugSecret != userDebugToken
                     debugPrefs.edit()
                         .putString(DEBUG_SECRET_KEY, userDebugToken)
                         .commit()
                     if (switchedOrChanged) {
                         tokenPrefs.edit().clear().commit()
+                        clearAppCheckCooldown(appContext)
                     }
                     metaPrefs.edit()
                         .putString(KEY_ACTIVE_PROVIDER, PROVIDER_DEBUG)
@@ -180,14 +206,27 @@ fun configureAppCheck(context: Context, intent: Intent?) {
                         )
                         installedProviderMode = PROVIDER_DEBUG
                     }
-                    prewarmAppCheckToken(forceRefresh = switchedOrChanged)
                     Log.d(TAG, "DebugAppCheckProviderFactory installed with user-configured debug token.")
                 }
 
                 else -> {
-                    // 2e. Default debug build on device/emulator: install DebugAppCheckProviderFactory
-                    // with a single deterministic persistent UUID synced across DebugAppCheckProvider and UI.
-                    installDefaultDebugProvider(appContext, debugPrefs, tokenPrefs, metaPrefs)
+                    // 2d. Default on physical phones: use reCAPTCHA Enterprise so uninstalling or
+                    // clearing app data never generates a fresh unregistered debug UUID.
+                    val migratedFromAutoDebug = storedMode != PROVIDER_RECAPTCHA
+                    if (migratedFromAutoDebug) {
+                        debugPrefs.edit().remove(DEBUG_SECRET_KEY).commit()
+                        tokenPrefs.edit().clear().commit()
+                        metaPrefs.edit()
+                            .remove(KEY_DEVICE_DEBUG_UUID)
+                            .putBoolean(KEY_HAS_HARNESS_DEBUG_TOKEN, false)
+                            .putString(KEY_ACTIVE_PROVIDER, PROVIDER_RECAPTCHA)
+                            .commit()
+                        clearAppCheckCooldown(appContext)
+                    }
+                    if (!installRecaptchaProvider(appContext, forceReinstall = migratedFromAutoDebug)) {
+                        Log.w(TAG, "reCAPTCHA site key missing; falling back to DebugAppCheckProviderFactory.")
+                        installFallbackDebugProvider(debugPrefs, tokenPrefs, metaPrefs)
+                    }
                 }
             }
         } else {
@@ -199,10 +238,9 @@ fun configureAppCheck(context: Context, intent: Intent?) {
                     .putBoolean(KEY_HAS_HARNESS_DEBUG_TOKEN, false)
                     .putString(KEY_ACTIVE_PROVIDER, PROVIDER_RECAPTCHA)
                     .commit()
+                clearAppCheckCooldown(appContext)
             }
-            if (installRecaptchaProvider(appContext, forceReinstall = switchedProvider)) {
-                prewarmAppCheckToken(forceRefresh = switchedProvider)
-            }
+            installRecaptchaProvider(appContext, forceReinstall = switchedProvider)
         }
     } catch (e: Exception) {
         lastAppCheckErrorMessage = e.localizedMessage ?: e.javaClass.simpleName
@@ -210,8 +248,7 @@ fun configureAppCheck(context: Context, intent: Intent?) {
     }
 }
 
-private fun installDefaultDebugProvider(
-    appContext: Context,
+private fun installFallbackDebugProvider(
     debugPrefs: android.content.SharedPreferences,
     tokenPrefs: android.content.SharedPreferences,
     metaPrefs: android.content.SharedPreferences
@@ -222,8 +259,7 @@ private fun installDefaultDebugProvider(
         ?: existingMetaUuid?.takeIf { it.isNotEmpty() }
         ?: UUID.randomUUID().toString()
 
-    val needsSecretWrite = existingSdkSecret != deviceSecret
-    if (needsSecretWrite) {
+    if (existingSdkSecret != deviceSecret) {
         debugPrefs.edit().putString(DEBUG_SECRET_KEY, deviceSecret).commit()
     }
     if (existingMetaUuid != deviceSecret || metaPrefs.getString(KEY_ACTIVE_PROVIDER, null) != PROVIDER_DEBUG) {
@@ -243,11 +279,7 @@ private fun installDefaultDebugProvider(
         )
         installedProviderMode = PROVIDER_DEBUG
     }
-    Log.d(
-        TAG,
-        "DebugAppCheckProviderFactory installed. Enter this debug secret into Firebase Console App Check allowlist: $deviceSecret"
-    )
-    prewarmAppCheckToken(forceRefresh = false)
+    Log.d(TAG, "Fallback DebugAppCheckProviderFactory installed. Debug secret: $deviceSecret")
 }
 
 internal fun resolveRecaptchaSiteKey(context: Context): String? {
@@ -290,22 +322,48 @@ private fun installRecaptchaProvider(context: Context, forceReinstall: Boolean =
     return true
 }
 
-private fun prewarmAppCheckToken(forceRefresh: Boolean) {
-    try {
-        FirebaseAppCheck.getInstance()
-            .getAppCheckToken(forceRefresh)
-            .addOnSuccessListener { token ->
-                lastAppCheckErrorMessage = null
-                Log.d(TAG, "App Check token warmed up (expires=${token.expireTimeMillis}).")
-            }
-            .addOnFailureListener { e ->
-                lastAppCheckErrorMessage = e.localizedMessage ?: e.javaClass.simpleName
-                Log.w(TAG, "App Check warm-up failed (will retry on AI request): ${e.message}", e)
-            }
-    } catch (e: Exception) {
-        lastAppCheckErrorMessage = e.localizedMessage ?: e.javaClass.simpleName
-        Log.w(TAG, "App Check warm-up threw synchronously", e)
+internal fun getAppCheckCooldownRemainingMs(context: Context): Long {
+    val appContext = context.applicationContext ?: context
+    val metaPrefs = appContext.getSharedPreferences(APPCHECK_META_PREFS, Context.MODE_PRIVATE)
+    val persistedUntil = metaPrefs.getLong(KEY_COOLDOWN_UNTIL_MS, 0L)
+    val effectiveUntil = maxOf(inMemoryCooldownUntilMs, persistedUntil)
+    return (effectiveUntil - System.currentTimeMillis()).coerceAtLeast(0L)
+}
+
+internal fun recordAppCheckFailure(context: Context, error: Throwable) {
+    val appContext = context.applicationContext ?: context
+    val detail = error.localizedMessage ?: error.message ?: error.javaClass.simpleName
+    lastAppCheckErrorMessage = detail
+    val cooldownMs = if (isAppCheckRateLimitError(error)) {
+        RATE_LIMIT_COOLDOWN_MS
+    } else {
+        FAILURE_COOLDOWN_MS
     }
+    val untilMs = System.currentTimeMillis() + cooldownMs
+    inMemoryCooldownUntilMs = maxOf(inMemoryCooldownUntilMs, untilMs)
+    appContext.getSharedPreferences(APPCHECK_META_PREFS, Context.MODE_PRIVATE)
+        .edit()
+        .putLong(KEY_COOLDOWN_UNTIL_MS, inMemoryCooldownUntilMs)
+        .putString(KEY_LAST_ERROR_MSG, detail)
+        .commit()
+    Log.w(TAG, "App Check cooldown active for ${cooldownMs / 1000}s after failure: $detail")
+}
+
+internal fun clearAppCheckCooldown(context: Context) {
+    val appContext = context.applicationContext ?: context
+    inMemoryCooldownUntilMs = 0L
+    lastAppCheckErrorMessage = null
+    appContext.getSharedPreferences(APPCHECK_META_PREFS, Context.MODE_PRIVATE)
+        .edit()
+        .remove(KEY_COOLDOWN_UNTIL_MS)
+        .remove(KEY_LAST_ERROR_MSG)
+        .commit()
+}
+
+internal fun resetAppCheckStateForTests() {
+    installedProviderMode = null
+    inMemoryCooldownUntilMs = 0L
+    lastAppCheckErrorMessage = null
 }
 
 fun getOrCreateDeviceDebugToken(context: Context): String {
@@ -334,13 +392,6 @@ fun getOrCreateDeviceDebugToken(context: Context): String {
 
     val generated = UUID.randomUUID().toString()
     metaPrefs.edit().putString(KEY_DEVICE_DEBUG_UUID, generated).commit()
-    if (ensureFirebaseInitialized(appContext)) {
-        val persistenceKey = FirebaseApp.getInstance().persistenceKey
-        appContext.getSharedPreferences("$DEBUG_STORE_PREFIX$persistenceKey", Context.MODE_PRIVATE)
-            .edit()
-            .putString(DEBUG_SECRET_KEY, generated)
-            .commit()
-    }
     return generated
 }
 
@@ -349,11 +400,13 @@ fun getAppCheckStatusInfo(context: Context): AppCheckStatusInfo {
     val initialized = ensureFirebaseInitialized(appContext)
     val options = if (initialized) FirebaseApp.getInstance().options else null
     val metaPrefs = appContext.getSharedPreferences(APPCHECK_META_PREFS, Context.MODE_PRIVATE)
-    val activeMode = metaPrefs.getString(KEY_ACTIVE_PROVIDER, null) ?: installedProviderMode ?: PROVIDER_DEBUG
+    val activeMode = metaPrefs.getString(KEY_ACTIVE_PROVIDER, null) ?: installedProviderMode ?: PROVIDER_RECAPTCHA
     val hasCustomUser = !metaPrefs.getString(KEY_USER_DEBUG_TOKEN, null).isNullOrBlank()
     val hasHarness = metaPrefs.getBoolean(KEY_HAS_HARNESS_DEBUG_TOKEN, false)
     val isDebug = BuildConfig.DEBUG && (activeMode == PROVIDER_DEBUG || hasCustomUser || hasHarness)
     val (sha1, sha256) = readAppSigningFingerprints(appContext)
+    val remainingMs = getAppCheckCooldownRemainingMs(appContext)
+    val remainingSeconds = if (remainingMs > 0L) ((remainingMs + 999L) / 1000L).toInt() else 0
 
     return AppCheckStatusInfo(
         activeProviderLabel = if (isDebug) "DebugAppCheckProviderFactory" else "reCAPTCHA Enterprise",
@@ -365,162 +418,214 @@ fun getAppCheckStatusInfo(context: Context): AppCheckStatusInfo {
         apkSigningSha256 = sha256,
         deviceDebugToken = getOrCreateDeviceDebugToken(appContext),
         hasCustomUserDebugToken = hasCustomUser,
-        lastError = lastAppCheckErrorMessage
+        lastError = lastAppCheckErrorMessage,
+        cooldownRemainingSeconds = remainingSeconds
     )
 }
 
 suspend fun applyCustomAppCheckDebugToken(context: Context, rawToken: String): Result<String> {
-    return try {
-        val cleaned = rawToken.trim()
-        if (cleaned.isEmpty()) {
-            return Result.failure(IllegalArgumentException("Enter a valid App Check debug token UUID."))
-        }
-        if (!BuildConfig.DEBUG) {
-            return Result.failure(IllegalStateException("Debug tokens are only supported in debug APK builds."))
-        }
-        val appContext = context.applicationContext ?: context
-        if (!ensureFirebaseInitialized(appContext)) {
-            return Result.failure(IllegalStateException("Firebase is not initialized in this APK build."))
-        }
+    return tokenFetchMutex.withLock {
+        try {
+            val cleaned = rawToken.trim()
+            if (cleaned.isEmpty()) {
+                return@withLock Result.failure(IllegalArgumentException("Enter a valid App Check debug token UUID."))
+            }
+            if (!BuildConfig.DEBUG) {
+                return@withLock Result.failure(IllegalStateException("Debug tokens are only supported in debug APK builds."))
+            }
+            val appContext = context.applicationContext ?: context
+            if (!ensureFirebaseInitialized(appContext)) {
+                return@withLock Result.failure(IllegalStateException("Firebase is not initialized in this APK build."))
+            }
 
-        val persistenceKey = FirebaseApp.getInstance().persistenceKey
-        val debugPrefs = appContext.getSharedPreferences("$DEBUG_STORE_PREFIX$persistenceKey", Context.MODE_PRIVATE)
-        val tokenPrefs = appContext.getSharedPreferences("$TOKEN_STORE_PREFIX$persistenceKey", Context.MODE_PRIVATE)
-        val metaPrefs = appContext.getSharedPreferences(APPCHECK_META_PREFS, Context.MODE_PRIVATE)
+            val persistenceKey = FirebaseApp.getInstance().persistenceKey
+            val debugPrefs = appContext.getSharedPreferences("$DEBUG_STORE_PREFIX$persistenceKey", Context.MODE_PRIVATE)
+            val tokenPrefs = appContext.getSharedPreferences("$TOKEN_STORE_PREFIX$persistenceKey", Context.MODE_PRIVATE)
+            val metaPrefs = appContext.getSharedPreferences(APPCHECK_META_PREFS, Context.MODE_PRIVATE)
 
-        debugPrefs.edit().putString(DEBUG_SECRET_KEY, cleaned).commit()
-        tokenPrefs.edit().clear().commit()
-        metaPrefs.edit()
-            .putString(KEY_USER_DEBUG_TOKEN, cleaned)
-            .putString(KEY_DEVICE_DEBUG_UUID, cleaned)
-            .putString(KEY_ACTIVE_PROVIDER, PROVIDER_DEBUG)
-            .commit()
+            val previousToken = metaPrefs.getString(KEY_USER_DEBUG_TOKEN, null)?.trim()
+            val previousMode = metaPrefs.getString(KEY_ACTIVE_PROVIDER, null)
+            val tokenOrProviderChanged = previousMode != PROVIDER_DEBUG || previousToken != cleaned
 
-        FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
-            DebugAppCheckProviderFactory.getInstance(),
-            true
-        )
-        installedProviderMode = PROVIDER_DEBUG
+            // Prevent hammering the same failing token while Firebase is rate-limiting it.
+            val cooldownMs = getAppCheckCooldownRemainingMs(appContext)
+            if (!tokenOrProviderChanged && cooldownMs > 0L) {
+                val secs = ((cooldownMs + 999L) / 1000L).toInt()
+                return@withLock Result.failure(
+                    AppCheckBackoffException(
+                        remainingSeconds = secs,
+                        message = "Firebase App Check is cooling down after too many attempts. Wait ${secs}s or switch to reCAPTCHA Enterprise."
+                    )
+                )
+            }
 
-        val token = FirebaseAppCheck.getInstance().getAppCheckToken(true).await()
-        if (token.token.isBlank()) {
-            val err = IllegalStateException("Firebase App Check returned an empty token.")
-            lastAppCheckErrorMessage = err.message
-            Result.failure(err)
-        } else {
-            lastAppCheckErrorMessage = null
-            Log.d(TAG, "Custom App Check debug token verified successfully.")
-            Result.success(token.token)
+            debugPrefs.edit().putString(DEBUG_SECRET_KEY, cleaned).commit()
+            tokenPrefs.edit().clear().commit()
+            metaPrefs.edit()
+                .putString(KEY_USER_DEBUG_TOKEN, cleaned)
+                .putString(KEY_DEVICE_DEBUG_UUID, cleaned)
+                .putString(KEY_ACTIVE_PROVIDER, PROVIDER_DEBUG)
+                .commit()
+
+            if (tokenOrProviderChanged) {
+                clearAppCheckCooldown(appContext)
+            }
+
+            FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
+                DebugAppCheckProviderFactory.getInstance(),
+                true
+            )
+            installedProviderMode = PROVIDER_DEBUG
+
+            val token = FirebaseAppCheck.getInstance().getAppCheckToken(true).await()
+            if (token.token.isBlank()) {
+                val err = IllegalStateException("Firebase App Check returned an empty token.")
+                recordAppCheckFailure(appContext, err)
+                Result.failure(err)
+            } else {
+                clearAppCheckCooldown(appContext)
+                Log.d(TAG, "Custom App Check debug token verified successfully.")
+                Result.success(token.token)
+            }
+        } catch (e: Exception) {
+            recordAppCheckFailure(context, e)
+            Log.e(TAG, "applyCustomAppCheckDebugToken failed", e)
+            val msg = lastAppCheckErrorMessage.orEmpty()
+            val lower = msg.lowercase()
+            val helpful = when {
+                isAppCheckRateLimitError(e) ->
+                    "Firebase temporarily paused App Check requests (Too many attempts). Wait about 60 seconds, register this UUID in Firebase Console first, or switch to reCAPTCHA Enterprise."
+                "403" in lower || "attestation" in lower ->
+                    "Token not yet allowed by Firebase. In Firebase Console go to Security → App Check → Apps → com.aistudio.voxaassistant.qwkzmp → ⋮ → Manage debug tokens → Add debug token, paste this UUID and Save, then tap Verify & Activate."
+                else ->
+                    msg.ifBlank { "Debug token verification failed." }
+            }
+            Result.failure(IllegalStateException(helpful, e))
         }
-    } catch (e: Exception) {
-        lastAppCheckErrorMessage = e.localizedMessage ?: e.javaClass.simpleName
-        Log.e(TAG, "applyCustomAppCheckDebugToken failed", e)
-        val msg = lastAppCheckErrorMessage.orEmpty()
-        val helpful = if ("403" in msg || "attestation" in msg.lowercase()) {
-            "Token not yet allowed by Firebase. In Firebase Console go to Security → App Check → Apps → com.aistudio.voxaassistant.qwkzmp → ⋮ → Manage debug tokens → Add debug token, paste this UUID and Save, then tap Verify & Activate."
-        } else {
-            msg.ifBlank { "Debug token verification failed." }
-        }
-        Result.failure(IllegalStateException(helpful, e))
     }
 }
 
 suspend fun switchToRecaptchaAppCheck(context: Context): Result<String> {
-    return try {
-        val appContext = context.applicationContext ?: context
-        if (!ensureFirebaseInitialized(appContext)) {
-            return Result.failure(IllegalStateException("Firebase is not initialized in this APK build."))
-        }
-        val persistenceKey = FirebaseApp.getInstance().persistenceKey
-        val debugPrefs = appContext.getSharedPreferences("$DEBUG_STORE_PREFIX$persistenceKey", Context.MODE_PRIVATE)
-        val tokenPrefs = appContext.getSharedPreferences("$TOKEN_STORE_PREFIX$persistenceKey", Context.MODE_PRIVATE)
-        val metaPrefs = appContext.getSharedPreferences(APPCHECK_META_PREFS, Context.MODE_PRIVATE)
+    return tokenFetchMutex.withLock {
+        try {
+            val appContext = context.applicationContext ?: context
+            if (!ensureFirebaseInitialized(appContext)) {
+                return@withLock Result.failure(IllegalStateException("Firebase is not initialized in this APK build."))
+            }
+            val persistenceKey = FirebaseApp.getInstance().persistenceKey
+            val debugPrefs = appContext.getSharedPreferences("$DEBUG_STORE_PREFIX$persistenceKey", Context.MODE_PRIVATE)
+            val tokenPrefs = appContext.getSharedPreferences("$TOKEN_STORE_PREFIX$persistenceKey", Context.MODE_PRIVATE)
+            val metaPrefs = appContext.getSharedPreferences(APPCHECK_META_PREFS, Context.MODE_PRIVATE)
 
-        debugPrefs.edit().remove(DEBUG_SECRET_KEY).commit()
-        tokenPrefs.edit().clear().commit()
-        metaPrefs.edit()
-            .remove(KEY_USER_DEBUG_TOKEN)
-            .putBoolean(KEY_HAS_HARNESS_DEBUG_TOKEN, false)
-            .putString(KEY_ACTIVE_PROVIDER, PROVIDER_RECAPTCHA)
-            .commit()
+            val previousMode = metaPrefs.getString(KEY_ACTIVE_PROVIDER, null)
+            val switchingFromOtherProvider = previousMode != PROVIDER_RECAPTCHA
 
-        if (!installRecaptchaProvider(appContext, forceReinstall = true)) {
-            return Result.failure(IllegalStateException("reCAPTCHA Enterprise site key is missing from this APK build."))
-        }
+            if (!switchingFromOtherProvider) {
+                val cooldownMs = getAppCheckCooldownRemainingMs(appContext)
+                if (cooldownMs > 0L) {
+                    val secs = ((cooldownMs + 999L) / 1000L).toInt()
+                    return@withLock Result.failure(
+                        AppCheckBackoffException(
+                            remainingSeconds = secs,
+                            message = "reCAPTCHA App Check is cooling down. Wait ${secs}s before verifying again."
+                        )
+                    )
+                }
+            }
 
-        val token = FirebaseAppCheck.getInstance().getAppCheckToken(true).await()
-        if (token.token.isBlank()) {
-            val err = IllegalStateException("reCAPTCHA returned an empty App Check token.")
-            lastAppCheckErrorMessage = err.message
-            Result.failure(err)
-        } else {
-            lastAppCheckErrorMessage = null
-            Result.success(token.token)
+            debugPrefs.edit().remove(DEBUG_SECRET_KEY).commit()
+            tokenPrefs.edit().clear().commit()
+            metaPrefs.edit()
+                .remove(KEY_USER_DEBUG_TOKEN)
+                .remove(KEY_DEVICE_DEBUG_UUID)
+                .putBoolean(KEY_HAS_HARNESS_DEBUG_TOKEN, false)
+                .putString(KEY_ACTIVE_PROVIDER, PROVIDER_RECAPTCHA)
+                .commit()
+
+            if (switchingFromOtherProvider) {
+                clearAppCheckCooldown(appContext)
+            }
+
+            if (!installRecaptchaProvider(appContext, forceReinstall = true)) {
+                return@withLock Result.failure(
+                    IllegalStateException("reCAPTCHA Enterprise site key is missing from this APK build.")
+                )
+            }
+
+            val token = FirebaseAppCheck.getInstance().getAppCheckToken(true).await()
+            if (token.token.isBlank()) {
+                val err = IllegalStateException("reCAPTCHA returned an empty App Check token.")
+                recordAppCheckFailure(appContext, err)
+                Result.failure(err)
+            } else {
+                clearAppCheckCooldown(appContext)
+                Result.success(token.token)
+            }
+        } catch (e: Exception) {
+            recordAppCheckFailure(context, e)
+            Log.e(TAG, "switchToRecaptchaAppCheck failed", e)
+            val msg = if (isAppCheckRateLimitError(e)) {
+                "Firebase temporarily paused App Check requests (Too many attempts). Wait about 60 seconds and try again."
+            } else {
+                e.localizedMessage ?: "reCAPTCHA verification failed."
+            }
+            Result.failure(IllegalStateException(msg, e))
         }
-    } catch (e: Exception) {
-        lastAppCheckErrorMessage = e.localizedMessage ?: e.javaClass.simpleName
-        Log.e(TAG, "switchToRecaptchaAppCheck failed", e)
-        Result.failure(e)
     }
 }
 
 /**
- * Ensures Firebase App Check has a valid, freshly attested token before or during retry of an AI call.
- * When [forceRefresh] is true, clears cached App Check tokens and forces a fresh attestation exchange
- * using whichever provider is currently active (DebugAppCheckProviderFactory or reCAPTCHA Enterprise).
+ * Ensures Firebase App Check has a valid token before or during a single recovery attempt.
+ * Serialized with [tokenFetchMutex] and gated by a client-side cooldown so repeated failures
+ * never hammer Firebase into a "Too many attempts." backoff lockout.
  */
 suspend fun ensureAppCheckTokenReady(context: Context, forceRefresh: Boolean): Result<String> {
-    return try {
-        val appContext = context.applicationContext ?: context
-        if (!ensureFirebaseInitialized(appContext)) {
-            return Result.failure(
-                IllegalStateException(
-                    "Firebase is not configured in this APK build (missing google-services.json resources). Reinstall the official Voxa APK or add GOOGLE_SERVICES_JSON in CI Secrets."
+    return tokenFetchMutex.withLock {
+        try {
+            val appContext = context.applicationContext ?: context
+            if (!ensureFirebaseInitialized(appContext)) {
+                return@withLock Result.failure(
+                    IllegalStateException(
+                        "Firebase is not configured in this APK build (missing google-services.json resources). Reinstall the official Voxa APK or add GOOGLE_SERVICES_JSON in CI Secrets."
+                    )
                 )
-            )
-        }
-        if (installedProviderMode == null) {
-            configureAppCheck(appContext, null)
-        }
-
-        val persistenceKey = FirebaseApp.getInstance().persistenceKey
-        val debugPrefs = appContext.getSharedPreferences("$DEBUG_STORE_PREFIX$persistenceKey", Context.MODE_PRIVATE)
-        val tokenPrefs = appContext.getSharedPreferences("$TOKEN_STORE_PREFIX$persistenceKey", Context.MODE_PRIVATE)
-        val metaPrefs = appContext.getSharedPreferences(APPCHECK_META_PREFS, Context.MODE_PRIVATE)
-
-        val activeMode = metaPrefs.getString(KEY_ACTIVE_PROVIDER, null) ?: PROVIDER_DEBUG
-        val usingRecaptcha = !BuildConfig.DEBUG || activeMode == PROVIDER_RECAPTCHA
-
-        if (forceRefresh) {
-            tokenPrefs.edit().clear().commit()
-            if (usingRecaptcha) {
-                debugPrefs.edit().remove(DEBUG_SECRET_KEY).commit()
-                installRecaptchaProvider(appContext, forceReinstall = true)
-            } else {
-                val activeSecret = getOrCreateDeviceDebugToken(appContext)
-                debugPrefs.edit().putString(DEBUG_SECRET_KEY, activeSecret).commit()
-                FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
-                    DebugAppCheckProviderFactory.getInstance(),
-                    true
-                )
-                installedProviderMode = PROVIDER_DEBUG
             }
-        }
+            if (installedProviderMode == null) {
+                configureAppCheck(appContext, null)
+            }
 
-        val appCheckToken = FirebaseAppCheck.getInstance().getAppCheckToken(forceRefresh).await()
-        val tokenValue = appCheckToken.token
-        if (tokenValue.isBlank()) {
-            val emptyErr = IllegalStateException("Firebase App Check returned an empty token.")
-            lastAppCheckErrorMessage = emptyErr.message
-            Result.failure(emptyErr)
-        } else {
-            lastAppCheckErrorMessage = null
-            Result.success(tokenValue)
+            val cooldownMs = getAppCheckCooldownRemainingMs(appContext)
+            if (cooldownMs > 0L) {
+                val secs = ((cooldownMs + 999L) / 1000L).toInt()
+                return@withLock Result.failure(
+                    AppCheckBackoffException(
+                        remainingSeconds = secs,
+                        message = "Too many attempts. Waiting ${secs}s before retrying App Check."
+                    )
+                )
+            }
+
+            val persistenceKey = FirebaseApp.getInstance().persistenceKey
+            val tokenPrefs = appContext.getSharedPreferences("$TOKEN_STORE_PREFIX$persistenceKey", Context.MODE_PRIVATE)
+            if (forceRefresh) {
+                tokenPrefs.edit().clear().commit()
+            }
+
+            val appCheckToken = FirebaseAppCheck.getInstance().getAppCheckToken(forceRefresh).await()
+            val tokenValue = appCheckToken.token
+            if (tokenValue.isBlank()) {
+                val emptyErr = IllegalStateException("Firebase App Check returned an empty token.")
+                recordAppCheckFailure(appContext, emptyErr)
+                Result.failure(emptyErr)
+            } else {
+                clearAppCheckCooldown(appContext)
+                Result.success(tokenValue)
+            }
+        } catch (e: Exception) {
+            recordAppCheckFailure(context, e)
+            Log.e(TAG, "ensureAppCheckTokenReady(forceRefresh=$forceRefresh) failed: ${e.message}", e)
+            Result.failure(e)
         }
-    } catch (e: Exception) {
-        lastAppCheckErrorMessage = e.localizedMessage ?: e.javaClass.simpleName
-        Log.e(TAG, "ensureAppCheckTokenReady(forceRefresh=$forceRefresh) failed: ${e.message}", e)
-        Result.failure(e)
     }
 }
 
@@ -543,34 +648,63 @@ private fun readAppSigningFingerprints(context: Context): Pair<String, String> {
     }
 }
 
+internal fun isAppCheckRateLimitError(error: Throwable): Boolean {
+    val combined = generateSequence(error) { it.cause }
+        .mapNotNull { it.message }
+        .joinToString(" | ")
+        .lowercase()
+    return error is AppCheckBackoffException ||
+        "too many attempts" in combined ||
+        "rate limit" in combined ||
+        ("app check" in combined && "429" in combined) ||
+        ("appcheck" in combined && "429" in combined)
+}
+
 internal fun isAppCheckError(error: Throwable): Boolean {
+    if (error is AppCheckBackoffException) return true
     val combinedMessage = generateSequence(error) { it.cause }
         .mapNotNull { it.message }
         .joinToString(" | ")
         .lowercase()
     return "app check" in combinedMessage ||
         "appcheck" in combinedMessage ||
+        "too many attempts" in combinedMessage ||
         ("403" in combinedMessage && ("attestation" in combinedMessage || "token" in combinedMessage || "recaptcha" in combinedMessage))
 }
 
 internal fun buildAppCheckDiagnosticMessage(
     originalError: Throwable,
-    tokenRefreshError: Throwable?
+    tokenRefreshError: Throwable?,
+    isUsingDebugProvider: Boolean = false
 ): String {
+    val primary = tokenRefreshError ?: originalError
+    if (primary is AppCheckBackoffException) {
+        return if (isUsingDebugProvider) {
+            "App Check is paused (${primary.remainingSeconds}s left) after too many attempts. Tap \"Fix App Check\" and switch to reCAPTCHA Enterprise, or register this device's debug UUID first."
+        } else {
+            "App Check is paused (${primary.remainingSeconds}s left) after too many attempts. Wait for the countdown to finish, then tap Retry."
+        }
+    }
     val rootDetail = (tokenRefreshError?.localizedMessage ?: lastAppCheckErrorMessage ?: originalError.localizedMessage)
         ?.trim()
         .orEmpty()
     val lower = rootDetail.lowercase()
     return when {
+        isAppCheckRateLimitError(primary) || "too many attempts" in lower ->
+            if (isUsingDebugProvider) {
+                "App Check hit rate limit (Too many attempts). Tap \"Fix App Check\" to switch to reCAPTCHA Enterprise (recommended for phones) or wait 60s after registering your debug token."
+            } else {
+                "App Check hit rate limit (Too many attempts). Please wait about 60 seconds before tapping Retry."
+            }
         "network" in lower || "timeout" in lower || "unable to resolve host" in lower ->
             "Could not verify App Check over your network. Check your internet connection and tap Retry."
         "play services" in lower || "google play" in lower ->
             "App Check verification requires up-to-date Google Play Services on this device. ($rootDetail)"
         "app attestation failed" in lower || "403" in lower ->
-            if (BuildConfig.DEBUG) {
-                "Debug App Check token isn't registered in Firebase Console yet (HTTP 403). Tap \"Fix App Check\" to copy this device's UUID token, add it under Security → App Check → Apps → com.aistudio.voxaassistant.qwkzmp → Manage debug tokens, then tap Verify & Activate."
+            if (isUsingDebugProvider && BuildConfig.DEBUG) {
+                "Debug App Check token isn't registered in Firebase Console yet (HTTP 403). Tap \"Fix App Check\" to switch to reCAPTCHA Enterprise or register this device's UUID token."
             } else {
-                "App Check attestation was rejected by Firebase. Please install the official Voxa APK signed with the registered keystore, or ensure Google Play Services is updated. ($rootDetail)"
+                "App Check attestation was rejected by Firebase. Please ensure Google Play Services is updated or tap \"Fix App Check\" for options. ($rootDetail)"
             }
         rootDetail.isNotEmpty() ->
             "Firebase App Check verification failed: $rootDetail"

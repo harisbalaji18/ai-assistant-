@@ -134,4 +134,18 @@
 
     <string name="action_cancel">Cancel</string>
     <string name="action_save">Save</string>
+
+    <string name="app_check_dialog_title">Firebase App Check Setup</string>
+    <string name="app_check_recaptcha_card_title">Recommended for Phones: reCAPTCHA Enterprise</string>
+    <string name="app_check_recaptcha_card_desc">Works automatically even after uninstalling or clearing app data—no debug UUID registration needed.</string>
+    <string name="app_check_use_recaptcha_recommended">Use reCAPTCHA (Recommended)</string>
+    <string name="app_check_reverify_recaptcha">Verify reCAPTCHA Now</string>
+    <string name="app_check_debug_override_desc">Optional Debug Token override: register this UUID in Firebase Console (Security → App Check → Apps → Manage debug tokens). Note: uninstalling or clearing app data generates a new UUID.</string>
+    <string name="app_check_debug_token_label">Optional Debug Token UUID</string>
+    <string name="app_check_copy_token_cd">Copy debug token</string>
+    <string name="app_check_verify_debug_token">Verify Debug Token</string>
+    <string name="app_check_cooldown_debug_body">Requests paused for %1$ds after too many attempts. Switch to reCAPTCHA Enterprise above, or wait before retrying this debug token.</string>
+    <string name="app_check_cooldown_recaptcha_body">Requests paused for %1$ds after too many attempts. Wait for the countdown to finish before verifying again.</string>
+    <string name="app_check_wait_seconds">Wait %1$ds…</string>
+    <string name="app_check_close">Close</string>
 </resources>

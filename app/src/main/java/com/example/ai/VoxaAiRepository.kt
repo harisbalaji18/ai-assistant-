@@ -42,8 +42,8 @@ import org.json.JSONObject
 private const val TAG = "VoxaAiRepository"
 private const val PRIMARY_MODEL_NAME = "gemini-4-hydrogen"
 private const val FALLBACK_MODEL_NAME = "gemini-3.5-flash-lite"
-private const val APP_CHECK_PREFLIGHT_MS = 2_500L
-private const val APP_CHECK_RECOVERY_MS = 8_000L
+private const val APP_CHECK_PREFLIGHT_MS = 12_000L
+private const val APP_CHECK_RECOVERY_MS = 12_000L
 private const val PRIMARY_FIRST_TOKEN_TIMEOUT_MS = 9_000L
 private const val PRIMARY_TOTAL_TIMEOUT_MS = 28_000L
 private const val FALLBACK_TIMEOUT_MS = 30_000L
@@ -343,18 +343,48 @@ class VoxaAiRepository(
                 "Firebase is not configured in this APK build (missing google-services.json resources). Install the configured Voxa APK."
             )
         }
+        val usingDebug = getAppCheckStatusInfo(appContext).isUsingDebugProvider
+        val cooldownMs = getAppCheckCooldownRemainingMs(appContext)
+        if (cooldownMs > 0L) {
+            val remainingSeconds = ((cooldownMs + 999L) / 1000L).toInt()
+            val backoffError = AppCheckBackoffException(
+                remainingSeconds = remainingSeconds,
+                message = "Too many attempts. Waiting ${remainingSeconds}s before retrying App Check."
+            )
+            throw IllegalStateException(
+                buildAppCheckDiagnosticMessage(backoffError, backoffError, usingDebug),
+                backoffError
+            )
+        }
+
         if (!appCheckReadyThisSession) {
-            // Short non-blocking check so warm cached tokens proceed immediately without stalling 20s
+            // Single-flight preflight check with realistic timeout for reCAPTCHA attestation.
+            // If it fails explicitly, abort immediately instead of firing a second failing call in block().
             val initialResult = withTimeoutOrNull(APP_CHECK_PREFLIGHT_MS) {
                 ensureAppCheckTokenReady(appContext, forceRefresh = false)
             }
-            if (initialResult?.isSuccess == true) {
-                appCheckReadyThisSession = true
+            when {
+                initialResult == null -> {
+                    Log.w(TAG, "App Check preflight timed out after ${APP_CHECK_PREFLIGHT_MS}ms; attempting request once.")
+                }
+                initialResult.isSuccess -> {
+                    appCheckReadyThisSession = true
+                }
+                else -> {
+                    val err = initialResult.exceptionOrNull()
+                        ?: IllegalStateException("Firebase App Check token exchange failed.")
+                    throw IllegalStateException(
+                        buildAppCheckDiagnosticMessage(err, err, usingDebug),
+                        err
+                    )
+                }
             }
         }
 
         return try {
-            block()
+            val value = block()
+            appCheckReadyThisSession = true
+            value
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -362,7 +392,15 @@ class VoxaAiRepository(
                 throw e
             }
             appCheckReadyThisSession = false
-            Log.w(TAG, "Gemini rejected App Check token; clearing cache and retrying once with fresh attestation.", e)
+            // Never trigger forceRefresh when Firebase already rejected requests with rate-limit backoff.
+            if (isAppCheckRateLimitError(e) || getAppCheckCooldownRemainingMs(appContext) > 0L) {
+                recordAppCheckFailure(appContext, e)
+                throw IllegalStateException(
+                    buildAppCheckDiagnosticMessage(e, null, usingDebug),
+                    e
+                )
+            }
+            Log.w(TAG, "Gemini rejected App Check token; performing single refresh retry.", e)
             val refreshResult = withTimeoutOrNull(APP_CHECK_RECOVERY_MS) {
                 ensureAppCheckTokenReady(appContext, forceRefresh = true)
             }
@@ -374,16 +412,23 @@ class VoxaAiRepository(
                     throw retryError
                 } catch (retryError: Exception) {
                     if (isAppCheckError(retryError)) {
+                        recordAppCheckFailure(appContext, retryError)
                         throw IllegalStateException(
-                            buildAppCheckDiagnosticMessage(retryError, null),
+                            buildAppCheckDiagnosticMessage(retryError, null, usingDebug),
                             retryError
                         )
                     }
                     throw retryError
                 }
             } else {
+                val refreshErr = refreshResult?.exceptionOrNull()
+                if (refreshErr != null) {
+                    recordAppCheckFailure(appContext, refreshErr)
+                } else {
+                    recordAppCheckFailure(appContext, e)
+                }
                 throw IllegalStateException(
-                    buildAppCheckDiagnosticMessage(e, refreshResult?.exceptionOrNull()),
+                    buildAppCheckDiagnosticMessage(e, refreshErr, usingDebug),
                     e
                 )
             }
@@ -580,6 +625,7 @@ class VoxaAiRepository(
         val cleaned = userMessage.trim()
         if (cleaned.length < 10 || cleaned.endsWith("?")) return emptyList()
         if (!ensureFirebaseInitialized(appContext)) return emptyList()
+        if (!appCheckReadyThisSession || getAppCheckCooldownRemainingMs(appContext) > 0L) return emptyList()
 
         val existingSummary = existingMemories.take(25).joinToString("\n") {
             "- ${it.title}: ${it.detail}"
