@@ -163,6 +163,34 @@ enum class MessageRole {
     }
 }
 
+@Keep
+@IgnoreExtraProperties
+data class CitationSource(
+    val title: String = "",
+    val uri: String = ""
+)
+
+data class AttachedDocument(
+    val bytes: ByteArray,
+    val mimeType: String,
+    val displayName: String
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is AttachedDocument) return false
+        return mimeType == other.mimeType &&
+            displayName == other.displayName &&
+            bytes.contentEquals(other.bytes)
+    }
+
+    override fun hashCode(): Int {
+        var result = bytes.contentHashCode()
+        result = 31 * result + mimeType.hashCode()
+        result = 31 * result + displayName.hashCode()
+        return result
+    }
+}
+
 data class ChatMessage(
     val id: String = UUID.randomUUID().toString(),
     val role: MessageRole,
@@ -173,6 +201,9 @@ data class ChatMessage(
     val hasImageAttachment: Boolean = false,
     val hasAudioAttachment: Boolean = false,
     val attachedImage: Bitmap? = null,
+    val hasFileAttachment: Boolean = false,
+    val attachmentName: String? = null,
+    val citations: List<CitationSource> = emptyList(),
     val modeId: String = AssistantMode.PERSONAL.id
 )
 
@@ -186,6 +217,9 @@ data class ChatConversation(
     val modeId: String = AssistantMode.PERSONAL.id,
     val customLlmId: String? = null,
     val messageCount: Int = 0,
+    @get:PropertyName("pinned")
+    @PropertyName("pinned")
+    val pinned: Boolean = false,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -203,6 +237,8 @@ data class StoredChatMessage(
     val isVoiceOrigin: Boolean = false,
     val hasImageAttachment: Boolean = false,
     val imageThumbnailBase64: String? = null,
+    val attachmentName: String? = null,
+    val citations: List<CitationSource>? = null,
     @ServerTimestamp val createdAt: Timestamp? = null
 )
 

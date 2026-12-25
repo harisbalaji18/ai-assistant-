@@ -5,11 +5,16 @@ import android.graphics.Bitmap
 import android.util.Log
 import com.example.model.AiModelPreset
 import com.example.model.AssistantMode
+import com.example.model.AttachedDocument
 import com.example.model.ChatMessage
+import com.example.model.CitationSource
 import com.example.model.CustomLlmConfig
 import com.example.model.CustomLlmDraft
 import com.example.model.LlmOutputStyle
+import com.example.model.MemoryCategory
 import com.example.model.MessageRole
+import com.example.model.PersonalMemory
+import com.example.model.isSafeHttpUrl
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
@@ -19,6 +24,7 @@ import com.google.firebase.ai.type.RequestTimeoutException
 import com.google.firebase.ai.type.Schema
 import com.google.firebase.ai.type.ServerException
 import com.google.firebase.ai.type.ThinkingLevel
+import com.google.firebase.ai.type.Tool
 import com.google.firebase.ai.type.content
 import com.google.firebase.ai.type.generationConfig
 import com.google.firebase.ai.type.thinkingConfig
@@ -44,6 +50,19 @@ private const val FALLBACK_TIMEOUT_MS = 30_000L
 
 private const val NON_TRANSIENT_HTTP_STATUS = "\\b(?:401|403)\\b"
 private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex(NON_TRANSIENT_HTTP_STATUS)
+private const val MAX_INLINE_TEXT_CHARS = 48_000
+private const val MAX_CITATIONS = 8
+
+data class AiStreamResult(
+    val text: String,
+    val citations: List<CitationSource> = emptyList()
+)
+
+data class ExtractedMemoryDraft(
+    val title: String,
+    val detail: String,
+    val category: MemoryCategory
+)
 
 private class FirstTokenTimeoutException(message: String) : Exception(message)
 
@@ -116,12 +135,56 @@ class VoxaAiRepository(
         )
     }
 
+    private val memoryExtractionSchema by lazy {
+        Schema.obj(
+            properties = mapOf(
+                "memories" to Schema.array(
+                    items = Schema.obj(
+                        properties = mapOf(
+                            "title" to Schema.string(description = "Short 2 to 5 word label for the fact"),
+                            "detail" to Schema.string(description = "Concise factual sentence about the user worth remembering long-term"),
+                            "category" to Schema.enumeration(
+                                values = listOf("PERSONAL", "WORK", "GOALS", "ROUTINE", "PREFERENCES", "CONTACTS"),
+                                description = "Category for this memory"
+                            )
+                        )
+                    ),
+                    description = "0 to 2 durable personal facts stated by the user. Empty array if none."
+                )
+            )
+        )
+    }
+
+    private val memoryExtractionModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = FALLBACK_MODEL_NAME,
+            generationConfig = generationConfig {
+                responseMimeType = "application/json"
+                responseSchema = memoryExtractionSchema
+                temperature = 0.1f
+                maxOutputTokens = 512
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = ThinkingLevel.MINIMAL
+                }
+            },
+            systemInstruction = content {
+                text(
+                    "Extract only durable, explicit personal facts the user stated about themselves " +
+                        "(name, nickname, role, city, languages, skills, goals, routine, allergies/preferences, ongoing projects, key contacts). " +
+                        "Never extract questions, greetings, transient requests, opinions about world news, or facts already listed in EXISTING MEMORIES. " +
+                        "Return an empty memories array when nothing durable is shared."
+                )
+            }
+        )
+    }
+
     private fun createModel(
         modelName: String,
         level: ThinkingLevel,
         temperatureValue: Float,
         maxTokens: Int,
-        systemInstructionText: String
+        systemInstructionText: String,
+        enableWebGrounding: Boolean
     ): GenerativeModel = Firebase.ai.generativeModel(
         modelName = modelName,
         generationConfig = generationConfig {
@@ -132,6 +195,7 @@ class VoxaAiRepository(
             topP = 0.92f
             maxOutputTokens = maxTokens
         },
+        tools = if (enableWebGrounding) listOf(Tool.googleSearch()) else null,
         systemInstruction = content {
             text(systemInstructionText)
         }
@@ -142,7 +206,8 @@ class VoxaAiRepository(
         preset: AiModelPreset,
         customLlm: CustomLlmConfig?,
         personalContext: String,
-        preferFastFirst: Boolean
+        preferFastFirst: Boolean,
+        webGroundingEnabled: Boolean
     ): Pair<GenerativeModel, GenerativeModel> {
         val effectivePreset = customLlm?.resolvedModelPreset() ?: preset
         val effectiveTemp = customLlm?.resolvedTemperature() ?: 0.65f
@@ -175,13 +240,16 @@ class VoxaAiRepository(
                         "3. Use clean Markdown with headings, concise bullet/numbered steps, fenced code blocks with language tags for code, and GFM Markdown tables (| Column | Value |) whenever comparing options, listing specs, or presenting structured data."
                 )
             }
+            if (webGroundingEnabled) {
+                append("\n\nUse live Google Search grounding when up-to-date facts, prices, versions, or current events are relevant.")
+            }
             if (personalContext.isNotBlank()) {
                 append("\n\n")
                 append(personalContext)
             }
         }
         val routeKey = if (preferFastFirst && effectivePreset == AiModelPreset.BALANCED) "voice_fast" else effectivePreset.id
-        val signature = "${customLlm?.id ?: mode.id}:$routeKey:$effectiveTemp:$maxTokens:${fullSystemInstruction.hashCode()}:${fullSystemInstruction.length}"
+        val signature = "${customLlm?.id ?: mode.id}:$routeKey:$effectiveTemp:$maxTokens:$webGroundingEnabled:${fullSystemInstruction.hashCode()}:${fullSystemInstruction.length}"
         val existingPrimary = cachedPrimary
         val existingFallback = cachedFallback
         if (cachedSignature == signature && existingPrimary != null && existingFallback != null) {
@@ -196,29 +264,34 @@ class VoxaAiRepository(
                 level = ThinkingLevel.MINIMAL,
                 temperatureValue = effectiveTemp,
                 maxTokens = maxTokens,
-                systemInstructionText = fullSystemInstruction
+                systemInstructionText = fullSystemInstruction,
+                enableWebGrounding = webGroundingEnabled
             )
             effectivePreset == AiModelPreset.BALANCED -> createModel(
                 modelName = PRIMARY_MODEL_NAME,
                 level = ThinkingLevel.LOW,
                 temperatureValue = effectiveTemp,
                 maxTokens = maxTokens,
-                systemInstructionText = fullSystemInstruction
+                systemInstructionText = fullSystemInstruction,
+                enableWebGrounding = webGroundingEnabled
             )
             else -> createModel(
                 modelName = PRIMARY_MODEL_NAME,
                 level = ThinkingLevel.MEDIUM,
                 temperatureValue = effectiveTemp,
                 maxTokens = maxTokens,
-                systemInstructionText = fullSystemInstruction
+                systemInstructionText = fullSystemInstruction,
+                enableWebGrounding = webGroundingEnabled
             )
         }
+        // Fallback intentionally omits web grounding tool so unsupported-tool errors recover seamlessly.
         val fallback = createModel(
             modelName = FALLBACK_MODEL_NAME,
             level = ThinkingLevel.MINIMAL,
             temperatureValue = effectiveTemp,
             maxTokens = maxTokens,
-            systemInstructionText = fullSystemInstruction
+            systemInstructionText = fullSystemInstruction,
+            enableWebGrounding = false
         )
         cachedSignature = signature
         cachedPrimary = primary
@@ -234,8 +307,8 @@ class VoxaAiRepository(
         if (e is RequestTimeoutException || e is QuotaExceededException || e is ServerException) {
             return true
         }
-        // Also fall back if primary model hits serialization, response-stopped, empty output, or 404/429/5xx issues
-        return "400" !in msg || "thinking" in msg || "model" in msg
+        // Also fall back if primary model hits serialization, response-stopped, empty output, tool mismatch, or 404/429/5xx issues
+        return "400" !in msg || "thinking" in msg || "model" in msg || "tool" in msg || "search" in msg || "grounding" in msg
     }
 
     private suspend fun <T> runWithFallback(
@@ -359,9 +432,10 @@ class VoxaAiRepository(
         firstTokenTimeoutMs: Long,
         onResetStream: () -> Unit,
         onTokenAccumulated: (String) -> Unit
-    ): String {
+    ): AiStreamResult {
         onResetStream()
         val accumulated = StringBuilder()
+        val citationMap = LinkedHashMap<String, CitationSource>()
         val receivedFirstText = java.util.concurrent.atomic.AtomicBoolean(false)
         val stream = if (sdkHistory.isEmpty()) {
             model.generateContentStream(userTurnContent)
@@ -389,6 +463,17 @@ class VoxaAiRepository(
                         accumulated.append(delta)
                         onTokenAccumulated(accumulated.toString())
                     }
+                    chunk.candidates.firstOrNull()?.groundingMetadata?.groundingChunks?.forEach { gChunk ->
+                        val web = gChunk.web ?: return@forEach
+                        val uri = web.uri?.trim().orEmpty()
+                        if (isSafeHttpUrl(uri) && citationMap.size < MAX_CITATIONS && !citationMap.containsKey(uri)) {
+                            val title = web.title?.trim().orEmpty()
+                                .ifBlank { web.domain?.trim().orEmpty() }
+                                .ifBlank { uri.removePrefix("https://").removePrefix("http://").substringBefore("/") }
+                                .take(100)
+                            citationMap[uri] = CitationSource(title = title, uri = uri)
+                        }
+                    }
                 }
             } finally {
                 watchdog.cancel()
@@ -399,7 +484,19 @@ class VoxaAiRepository(
         if (finalText.isEmpty()) {
             throw IllegalStateException("Model returned empty stream output.")
         }
-        return finalText
+        return AiStreamResult(text = finalText, citations = citationMap.values.toList())
+    }
+
+    private fun isTextLikeMime(mimeType: String, displayName: String): Boolean {
+        val lowerMime = mimeType.lowercase()
+        val lowerName = displayName.lowercase()
+        return lowerMime.startsWith("text/") ||
+            lowerMime == "application/json" ||
+            lowerMime == "application/xml" ||
+            lowerName.endsWith(".txt") ||
+            lowerName.endsWith(".md") ||
+            lowerName.endsWith(".csv") ||
+            lowerName.endsWith(".json")
     }
 
     suspend fun streamReply(
@@ -411,10 +508,12 @@ class VoxaAiRepository(
         userPrompt: String,
         attachedImage: Bitmap? = null,
         attachedAudio: Pair<ByteArray, String>? = null,
+        attachedDocument: AttachedDocument? = null,
+        webGroundingEnabled: Boolean = false,
         isVoiceConversation: Boolean,
         onResetStream: () -> Unit,
         onTokenAccumulated: (String) -> Unit
-    ): String {
+    ): AiStreamResult {
         if (!ensureFirebaseInitialized(appContext)) {
             throw IllegalStateException(
                 "Firebase is not configured in this APK build (missing google-services.json resources). Install the configured Voxa APK."
@@ -426,7 +525,8 @@ class VoxaAiRepository(
             preset = preset,
             customLlm = customLlm,
             personalContext = personalContext,
-            preferFastFirst = isVoiceConversation || attachedAudio != null
+            preferFastFirst = isVoiceConversation || attachedAudio != null,
+            webGroundingEnabled = webGroundingEnabled
         )
 
         val effectivePrompt = when {
@@ -447,6 +547,14 @@ class VoxaAiRepository(
             if (attachedAudio != null) {
                 inlineData(attachedAudio.first, attachedAudio.second)
             }
+            if (attachedDocument != null) {
+                if (isTextLikeMime(attachedDocument.mimeType, attachedDocument.displayName)) {
+                    val decoded = attachedDocument.bytes.toString(Charsets.UTF_8).take(MAX_INLINE_TEXT_CHARS)
+                    text("Attached file \"${attachedDocument.displayName}\":\n```\n$decoded\n```")
+                } else {
+                    inlineData(attachedDocument.bytes, attachedDocument.mimeType.ifBlank { "application/pdf" })
+                }
+            }
             text(effectivePrompt)
         }
 
@@ -462,6 +570,61 @@ class VoxaAiRepository(
                     onTokenAccumulated = onTokenAccumulated
                 )
             }
+        }
+    }
+
+    suspend fun extractMemoriesFromMessage(
+        userMessage: String,
+        existingMemories: List<PersonalMemory>
+    ): List<ExtractedMemoryDraft> {
+        val cleaned = userMessage.trim()
+        if (cleaned.length < 10 || cleaned.endsWith("?")) return emptyList()
+        if (!ensureFirebaseInitialized(appContext)) return emptyList()
+
+        val existingSummary = existingMemories.take(25).joinToString("\n") {
+            "- ${it.title}: ${it.detail}"
+        }
+        val prompt = buildString {
+            if (existingSummary.isNotBlank()) {
+                append("EXISTING MEMORIES:\n").append(existingSummary).append("\n\n")
+            }
+            append("NEW USER MESSAGE:\n").append(cleaned.take(1000))
+        }
+
+        return try {
+            val response = withTimeoutOrNull(10_000L) {
+                memoryExtractionModel.generateContent(prompt)
+            } ?: return emptyList()
+            val rawJson = response.text?.trim().orEmpty()
+            if (rawJson.isEmpty()) return emptyList()
+            val root = JSONObject(rawJson)
+            val arr = root.optJSONArray("memories") ?: return emptyList()
+            val existingKeys = existingMemories.map {
+                "${it.title.lowercase().trim()}|${it.detail.lowercase().trim()}"
+            }.toSet()
+            buildList {
+                for (i in 0 until arr.length().coerceAtMost(2)) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val title = obj.optString("title").trim().take(80)
+                    val detail = obj.optString("detail").trim().take(400)
+                    val catRaw = obj.optString("category", "PERSONAL")
+                    val key = "${title.lowercase()}|${detail.lowercase()}"
+                    if (title.isNotEmpty() && detail.isNotEmpty() && key !in existingKeys) {
+                        add(
+                            ExtractedMemoryDraft(
+                                title = title,
+                                detail = detail,
+                                category = MemoryCategory.fromWireName(catRaw)
+                            )
+                        )
+                    }
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.d(TAG, "Background memory extraction skipped: ${e.message}")
+            emptyList()
         }
     }
 

@@ -22,10 +22,18 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Psychology
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.outlined.PushPin
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -36,7 +44,9 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -63,6 +73,8 @@ fun ChatHistoryDrawerSheet(
     userEmail: String?,
     onNewChat: () -> Unit,
     onSelectConversation: (ChatConversation) -> Unit,
+    onTogglePinConversation: (ChatConversation) -> Unit = {},
+    onRenameConversation: (String, String) -> Unit = { _, _ -> },
     onDeleteConversation: (String) -> Unit,
     onSelectCustomLlm: (CustomLlmConfig) -> Unit,
     onOpenLlmStudio: () -> Unit,
@@ -72,6 +84,7 @@ fun ChatHistoryDrawerSheet(
     modifier: Modifier = Modifier
 ) {
     var searchQuery by remember { mutableStateOf("") }
+    var renamingConversation by remember { mutableStateOf<ChatConversation?>(null) }
     val filtered = remember(conversations, searchQuery) {
         val q = searchQuery.trim()
         if (q.isEmpty()) conversations
@@ -281,6 +294,7 @@ fun ChatHistoryDrawerSheet(
                 ) {
                     items(filtered, key = { it.id }) { conversation ->
                         val isActive = conversation.id == activeConversationId
+                        var showConvMenu by remember(conversation.id) { mutableStateOf(false) }
                         Surface(
                             onClick = { onSelectConversation(conversation) },
                             shape = RoundedCornerShape(14.dp),
@@ -289,10 +303,10 @@ fun ChatHistoryDrawerSheet(
                             } else {
                                 MaterialTheme.colorScheme.surfaceContainerLowest
                             },
-                            border = if (isActive) {
-                                BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
-                            } else {
-                                null
+                            border = when {
+                                isActive -> BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
+                                conversation.pinned -> BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f))
+                                else -> null
                             },
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -301,17 +315,23 @@ fun ChatHistoryDrawerSheet(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                                    .padding(start = 12.dp, end = 2.dp, top = 6.dp, bottom = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 Icon(
-                                    imageVector = Icons.Filled.ChatBubbleOutline,
-                                    contentDescription = null,
-                                    tint = if (isActive) {
-                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    imageVector = if (conversation.pinned) {
+                                        Icons.Filled.PushPin
                                     } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                        Icons.Filled.ChatBubbleOutline
+                                    },
+                                    contentDescription = if (conversation.pinned) {
+                                        stringResource(R.string.drawer_pinned_chats)
+                                    } else null,
+                                    tint = when {
+                                        conversation.pinned -> MaterialTheme.colorScheme.secondary
+                                        isActive -> MaterialTheme.colorScheme.onPrimaryContainer
+                                        else -> MaterialTheme.colorScheme.onSurfaceVariant
                                     },
                                     modifier = Modifier.size(18.dp)
                                 )
@@ -341,18 +361,81 @@ fun ChatHistoryDrawerSheet(
                                         )
                                     }
                                 }
-                                IconButton(
-                                    onClick = { onDeleteConversation(conversation.id) },
-                                    modifier = Modifier
-                                        .minimumInteractiveComponentSize()
-                                        .testTag("delete_conversation_button")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.DeleteOutline,
-                                        contentDescription = stringResource(R.string.drawer_delete_chat),
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(18.dp)
-                                    )
+                                Box {
+                                    IconButton(
+                                        onClick = { showConvMenu = true },
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("conversation_options_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.MoreVert,
+                                            contentDescription = stringResource(R.string.chat_more_options_cd),
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    DropdownMenu(
+                                        expanded = showConvMenu,
+                                        onDismissRequest = { showConvMenu = false }
+                                    ) {
+                                        DropdownMenuItem(
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = if (conversation.pinned) {
+                                                        Icons.Outlined.PushPin
+                                                    } else {
+                                                        Icons.Filled.PushPin
+                                                    },
+                                                    contentDescription = null
+                                                )
+                                            },
+                                            text = {
+                                                Text(
+                                                    stringResource(
+                                                        if (conversation.pinned) R.string.drawer_unpin_chat
+                                                        else R.string.drawer_pin_chat
+                                                    )
+                                                )
+                                            },
+                                            onClick = {
+                                                showConvMenu = false
+                                                onTogglePinConversation(conversation)
+                                            },
+                                            modifier = Modifier.testTag("pin_conversation_button")
+                                        )
+                                        DropdownMenuItem(
+                                            leadingIcon = {
+                                                Icon(Icons.Filled.Edit, contentDescription = null)
+                                            },
+                                            text = { Text(stringResource(R.string.drawer_rename_chat)) },
+                                            onClick = {
+                                                showConvMenu = false
+                                                renamingConversation = conversation
+                                            },
+                                            modifier = Modifier.testTag("rename_conversation_button")
+                                        )
+                                        DropdownMenuItem(
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = Icons.Filled.DeleteOutline,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.error
+                                                )
+                                            },
+                                            text = {
+                                                Text(
+                                                    text = stringResource(R.string.drawer_delete_chat),
+                                                    color = MaterialTheme.colorScheme.error
+                                                )
+                                            },
+                                            onClick = {
+                                                showConvMenu = false
+                                                onDeleteConversation(conversation.id)
+                                            },
+                                            modifier = Modifier.testTag("delete_conversation_button")
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -487,5 +570,45 @@ fun ChatHistoryDrawerSheet(
             }
             Spacer(Modifier.height(2.dp))
         }
+    }
+
+    renamingConversation?.let { target ->
+        var draftTitle by remember(target.id) { mutableStateOf(target.title) }
+        AlertDialog(
+            onDismissRequest = { renamingConversation = null },
+            title = { Text(stringResource(R.string.drawer_rename_dialog_title)) },
+            text = {
+                OutlinedTextField(
+                    value = draftTitle,
+                    onValueChange = { draftTitle = it.take(120) },
+                    label = { Text(stringResource(R.string.drawer_rename_label)) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("rename_conversation_input")
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val cleaned = draftTitle.trim()
+                        if (cleaned.isNotEmpty()) {
+                            onRenameConversation(target.id, cleaned)
+                        }
+                        renamingConversation = null
+                    },
+                    enabled = draftTitle.isNotBlank(),
+                    modifier = Modifier.testTag("confirm_rename_conversation_button")
+                ) {
+                    Text(stringResource(R.string.action_save))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { renamingConversation = null }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
     }
 }

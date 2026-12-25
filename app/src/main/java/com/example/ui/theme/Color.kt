@@ -40,3 +40,43 @@ val OnSoftErrorContainer = Color(0xFF5F0D0D)
 val ScrimLight = Color(0xFF0E1726)
 val InverseSurfaceLight = Color(0xFF1E293B)
 val InverseOnSurfaceLight = Color(0xFFF8FAFC)
+
+// Midnight Slate & Luminous Cobalt Dark Palette
+val SkyCobaltPrimaryDark = Color(0xFFA6C8FF)
+val OnSkyCobaltDark = Color(0xFF002F6B)
+val SkyIceContainerDark = Color(0xFF14428F)
+val OnSkyIceContainerDark = Color(0xFFDCE8FF)
+
+val BotanicalTealSecondaryDark = Color(0xFF6DD9CC)
+val OnBotanicalTealDark = Color(0xFF003731)
+val SoftMintContainerDark = Color(0xFF005048)
+val OnSoftMintContainerDark = Color(0xFFD2F4EE)
+
+val SunlitCoralTertiaryDark = Color(0xFFFFB599)
+val OnSunlitCoralDark = Color(0xFF5A1C04)
+val PeachMistContainerDark = Color(0xFF7A2D10)
+val OnPeachMistContainerDark = Color(0xFFFFE6DA)
+
+val ObsidianBackgroundDark = Color(0xFF0F141E)
+val CrispIceInkDark = Color(0xFFE6ECF5)
+val ObsidianSurfaceDark = Color(0xFF0F141E)
+val SlateVariantDark = Color(0xFF1E2736)
+val MutedMistTextDark = Color(0xFFAEBACF)
+val SoftBorderOutlineDark = Color(0xFF5C6A82)
+val HairlineOutlineDark = Color(0xFF2B3547)
+
+val SurfaceLowestDark = Color(0xFF151C28)
+val SurfaceLowDark = Color(0xFF18202E)
+val SurfaceContainerDark = Color(0xFF1D2636)
+val SurfaceHighDark = Color(0xFF242F42)
+val SurfaceHighestDark = Color(0xFF2D3950)
+
+val SoftErrorDark = Color(0xFFFFB4AB)
+val OnSoftErrorDark = Color(0xFF690005)
+val SoftErrorContainerDark = Color(0xFF7A1C1C)
+val OnSoftErrorContainerDark = Color(0xFFFFDAD6)
+
+val ScrimDark = Color(0xFF000000)
+val InverseSurfaceDark = Color(0xFFE6ECF5)
+val InverseOnSurfaceDark = Color(0xFF161E2C)
+

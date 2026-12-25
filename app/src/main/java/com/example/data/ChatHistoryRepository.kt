@@ -7,8 +7,11 @@ import android.util.Base64
 import com.example.R
 import com.example.model.ChatConversation
 import com.example.model.ChatMessage
+import com.example.model.CitationSource
 import com.example.model.MessageRole
 import com.example.model.StoredChatMessage
+import com.example.model.isSafeHttpUrl
+import com.example.model.sortConversationsPinnedFirst
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
@@ -51,10 +54,12 @@ class ChatHistoryRepository(private val db: FirebaseFirestore) {
             db.collection("users").document(userId).collection("conversations")
                 .snapshots()
                 .map { snapshot ->
-                    snapshot.toObjects(
-                        ChatConversation::class.java,
-                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    ).sortedByDescending { it.updatedAt?.seconds ?: 0L }
+                    sortConversationsPinnedFirst(
+                        snapshot.toObjects(
+                            ChatConversation::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                        )
+                    )
                 }
                 .catch { error ->
                     val firestoreError = generateSequence(error) { it.cause }
@@ -99,6 +104,12 @@ class ChatHistoryRepository(private val db: FirebaseFirestore) {
                         isVoiceOrigin = item.isVoiceOrigin,
                         hasImageAttachment = item.hasImageAttachment,
                         attachedImage = decodedBitmap,
+                        hasFileAttachment = !item.attachmentName.isNullOrBlank(),
+                        attachmentName = item.attachmentName,
+                        citations = item.citations
+                            .orEmpty()
+                            .filter { isSafeHttpUrl(it.uri) }
+                            .take(12),
                         modeId = item.modeId
                     )
                 }
@@ -158,6 +169,8 @@ class ChatHistoryRepository(private val db: FirebaseFirestore) {
         isVoiceOrigin: Boolean,
         hasImageAttachment: Boolean,
         attachedImage: Bitmap? = null,
+        attachmentName: String? = null,
+        citations: List<CitationSource> = emptyList(),
         customLlmId: String? = null,
         newMessageCount: Int,
         updatedTitle: String? = null
@@ -169,6 +182,17 @@ class ChatHistoryRepository(private val db: FirebaseFirestore) {
             require(cleanContent.isNotEmpty()) { "Message content must not be empty" }
             val cleanMode = modeId.trim().take(40).ifBlank { "personal" }
             val cleanCustomLlm = customLlmId?.trim()?.take(128)?.takeIf { it.isNotBlank() }
+            val cleanAttachmentName = attachmentName?.trim()?.take(160)?.takeIf { it.isNotBlank() }
+            val cleanCitations = citations
+                .filter { isSafeHttpUrl(it.uri) }
+                .distinctBy { it.uri }
+                .take(12)
+                .map {
+                    mapOf(
+                        "title" to it.title.trim().take(120),
+                        "uri" to it.uri.trim().take(500)
+                    )
+                }
 
             val encodedThumbnail = if (hasImageAttachment && attachedImage != null) {
                 withContext(Dispatchers.Default) { encodeThumbnailBase64(attachedImage) }
@@ -190,6 +214,12 @@ class ChatHistoryRepository(private val db: FirebaseFirestore) {
                 put("hasImageAttachment", hasImageAttachment)
                 if (encodedThumbnail != null) {
                     put("imageThumbnailBase64", encodedThumbnail)
+                }
+                if (cleanAttachmentName != null) {
+                    put("attachmentName", cleanAttachmentName)
+                }
+                if (cleanCitations.isNotEmpty()) {
+                    put("citations", cleanCitations)
                 }
                 put("createdAt", FieldValue.serverTimestamp())
             }
@@ -274,6 +304,55 @@ class ChatHistoryRepository(private val db: FirebaseFirestore) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun setConversationPinned(conversationId: String, pinned: Boolean): Result<Unit> {
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/conversations/$conversationId"
+        return try {
+            val uid = requireUserId()
+            require(conversationId.isNotBlank())
+            val convRef = db.collection("users").document(uid)
+                .collection("conversations").document(conversationId)
+            docPath = convRef.path
+            convRef.update(
+                mapOf(
+                    "pinned" to pinned,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun renameConversation(conversationId: String, newTitle: String): Result<Unit> {
+        var docPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/conversations/$conversationId"
+        return try {
+            val uid = requireUserId()
+            val cleanTitle = newTitle.trim().take(120)
+            require(conversationId.isNotBlank() && cleanTitle.isNotEmpty()) {
+                "Conversation title must not be blank"
+            }
+            val convRef = db.collection("users").document(uid)
+                .collection("conversations").document(conversationId)
+            docPath = convRef.path
+            convRef.update(
+                mapOf(
+                    "title" to cleanTitle,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
             Result.failure(e)
         }
     }

@@ -46,11 +46,13 @@ class VoiceController(
     private val context: Context,
     private val onFinalTranscript: (String) -> Unit,
     private val onAudioCaptured: (ByteArray, String) -> Unit,
-    private val onSpeechError: (String) -> Unit
+    private val onSpeechError: (String) -> Unit,
+    private val onSpeechFinished: () -> Unit = {}
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var speechRecognizer: SpeechRecognizer? = null
     private var isUserStoppingRecognizer: Boolean = false
+    private var speechCancelledByUser: Boolean = false
     private var textToSpeech: TextToSpeech? = null
     private var currentSpeechRate: Float = 1.0f
     private var activeFinalUtteranceId: String? = null
@@ -143,12 +145,17 @@ class VoiceController(
                         }
 
                         override fun onDone(utteranceId: String?) {
-                            if (utteranceId == activeFinalUtteranceId || activeFinalUtteranceId == null) {
+                            val expectedId = activeFinalUtteranceId
+                            if (utteranceId == expectedId || expectedId == null) {
+                                val wasNaturalFinish = expectedId != null && !speechCancelledByUser
                                 activeFinalUtteranceId = null
                                 _state.value = _state.value.copy(
                                     isSpeaking = false,
                                     speakingMessageId = null
                                 )
+                                if (wasNaturalFinish) {
+                                    mainHandler.post { onSpeechFinished() }
+                                }
                             }
                         }
 
@@ -596,6 +603,7 @@ class VoiceController(
         if (chunks.isEmpty()) return
 
         val finalId = "${messageId ?: "voice"}_${UUID.randomUUID()}"
+        speechCancelledByUser = false
         activeFinalUtteranceId = finalId
         _state.value = _state.value.copy(
             isSpeaking = true,
@@ -620,6 +628,7 @@ class VoiceController(
 
     fun stopSpeaking() {
         pendingSpeech = null
+        speechCancelledByUser = true
         activeFinalUtteranceId = null
         try {
             textToSpeech?.stop()

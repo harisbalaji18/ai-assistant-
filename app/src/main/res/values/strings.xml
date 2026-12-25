@@ -91,4 +91,47 @@
     <string name="drawer_my_llms">MY CUSTOM LLMs</string>
     <string name="voxa_web_client_id" translatable="false">577022421772-57fsq2dboon6r3antqsemg4249um29un.apps.googleusercontent.com</string>
     <string name="fix_app_check_action">Fix App Check</string>
+
+    <string name="chat_attach_menu_cd">Add photo, camera, or file</string>
+    <string name="chat_attach_gallery">Photo from gallery</string>
+    <string name="chat_attach_camera">Take a photo</string>
+    <string name="chat_attach_file">Attach PDF or text file</string>
+    <string name="chat_remove_file_cd">Remove attached file</string>
+    <string name="chat_file_placeholder">Ask about this file…</string>
+    <string name="chat_web_grounding">Web</string>
+    <string name="chat_web_grounding_on_cd">Live web grounding enabled</string>
+    <string name="chat_web_grounding_off_cd">Enable live web grounding</string>
+    <string name="chat_sources_label">Sources</string>
+    <string name="chat_edit_message">Edit and resend</string>
+    <string name="chat_edit_dialog_title">Edit Message</string>
+    <string name="chat_edit_resend_action">Resend</string>
+    <string name="chat_more_options_cd">More chat options</string>
+    <string name="chat_export_markdown">Export chat as Markdown</string>
+    <string name="chat_export_empty">Start a conversation to export it.</string>
+    <string name="chat_camera_error">Couldn\'t open the camera on this device.</string>
+    <string name="chat_file_too_large">File exceeds the 15 MB limit. Choose a smaller PDF or text file.</string>
+    <string name="chat_file_read_error">Couldn\'t read the selected file.</string>
+
+    <string name="drawer_pin_chat">Pin conversation</string>
+    <string name="drawer_unpin_chat">Unpin conversation</string>
+    <string name="drawer_rename_chat">Rename conversation</string>
+    <string name="drawer_rename_dialog_title">Rename Chat</string>
+    <string name="drawer_rename_label">Chat title</string>
+    <string name="drawer_pinned_chats">PINNED</string>
+
+    <string name="voice_hands_free_label">Hands-free loop</string>
+    <string name="voice_hands_free_active">Listening resumes after Voxa speaks</string>
+
+    <string name="profile_appearance_title">Appearance</string>
+    <string name="profile_appearance_desc">Choose Light, Dark, or follow your phone\'s system theme.</string>
+    <string name="profile_assistant_settings_title">Smart Assistant Settings</string>
+    <string name="profile_auto_extract_memories">Auto-save memories from chats</string>
+    <string name="profile_auto_extract_memories_desc">Silently remember durable facts you share (name, goals, routines, preferences).</string>
+    <string name="profile_web_grounding_default">Live web grounding &amp; citations</string>
+    <string name="profile_web_grounding_default_desc">Ground replies in live Google Search with clickable source links.</string>
+    <string name="profile_hands_free_voice">Hands-free continuous voice</string>
+    <string name="profile_hands_free_voice_desc">Automatically listen for your next question after Voxa finishes speaking.</string>
+
+    <string name="action_cancel">Cancel</string>
+    <string name="action_save">Save</string>
 </resources>

@@ -5,6 +5,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.provider.OpenableColumns
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -22,8 +23,10 @@ import com.example.data.UserPreferencesRepository
 import com.example.model.AiModelPreset
 import com.example.model.AppDestination
 import com.example.model.AssistantMode
+import com.example.model.AttachedDocument
 import com.example.model.ChatConversation
 import com.example.model.ChatMessage
+import com.example.model.CitationSource
 import com.example.model.CustomLlmConfig
 import com.example.model.CustomLlmDraft
 import com.example.model.MemoryCategory
@@ -32,6 +35,8 @@ import com.example.model.PersonalMemory
 import com.example.model.UserProfile
 import com.example.model.VoiceEnginePhase
 import com.example.model.buildPersonalContextBlock
+import com.example.model.formatConversationAsMarkdown
+import com.example.ui.theme.ThemeMode
 import com.example.voice.VoiceController
 import com.example.voice.VoiceControllerState
 import com.google.firebase.Firebase
@@ -44,6 +49,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -60,6 +66,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private const val TAG = "VoxaViewModel"
+private const val MAX_DOCUMENT_BYTES = 15 * 1024 * 1024
 
 sealed interface CloudDataState<out T> {
     data object Loading : CloudDataState<Nothing>
@@ -91,6 +98,7 @@ private data class LocalSessionState(
     val messages: List<ChatMessage> = emptyList(),
     val inputText: String = "",
     val attachedImage: Bitmap? = null,
+    val attachedDocument: AttachedDocument? = null,
     val isGenerating: Boolean = false,
     val errorMessage: String? = null,
     val isAppCheckError: Boolean = false,
@@ -98,6 +106,7 @@ private data class LocalSessionState(
     val isSavingProfile: Boolean = false,
     val lastFailedPrompt: String? = null,
     val lastFailedAudio: Pair<ByteArray, String>? = null,
+    val lastFailedDocument: AttachedDocument? = null,
     val lastVoiceTranscript: String = "",
     val lastVoiceReply: String = "",
     val showAppCheckDialog: Boolean = false,
@@ -122,6 +131,7 @@ data class VoxaUiState(
     val messages: List<ChatMessage> = emptyList(),
     val inputText: String = "",
     val attachedImage: Bitmap? = null,
+    val attachedDocument: AttachedDocument? = null,
     val isGenerating: Boolean = false,
     val errorMessage: String? = null,
     val isAppCheckError: Boolean = false,
@@ -130,6 +140,10 @@ data class VoxaUiState(
     val lastFailedPrompt: String? = null,
     val autoSpeakReplies: Boolean = false,
     val speechRate: Float = 1.0f,
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val continuousVoiceEnabled: Boolean = false,
+    val webGroundingEnabled: Boolean = false,
+    val autoExtractMemories: Boolean = true,
     val voiceInputMode: VoiceInputMode = VoiceInputMode.LIVE_SPEECH,
     val lastVoiceTranscript: String = "",
     val lastVoiceReply: String = "",
@@ -184,11 +198,13 @@ class VoxaViewModel(
         context = appContext.applicationContext,
         onFinalTranscript = { transcript -> handleVoiceTranscript(transcript) },
         onAudioCaptured = { bytes, mimeType -> handleCapturedAudio(bytes, mimeType) },
-        onSpeechError = { error -> _localState.update { it.copy(errorMessage = error) } }
+        onSpeechError = { error -> _localState.update { it.copy(errorMessage = error) } },
+        onSpeechFinished = { scheduleContinuousVoiceResume() }
     )
 
     private val _localState = MutableStateFlow(LocalSessionState())
     private var generationJob: Job? = null
+    private var continuousVoiceLoopJob: Job? = null
 
     private val authFlow: StateFlow<AuthAccountInfo> = callbackFlow {
         val emitCurrent = { auth: FirebaseAuth ->
@@ -339,6 +355,7 @@ class VoxaViewModel(
             messages = local.messages,
             inputText = local.inputText,
             attachedImage = local.attachedImage,
+            attachedDocument = local.attachedDocument,
             isGenerating = local.isGenerating,
             errorMessage = local.errorMessage,
             isAppCheckError = local.isAppCheckError,
@@ -347,6 +364,10 @@ class VoxaViewModel(
             lastFailedPrompt = local.lastFailedPrompt,
             autoSpeakReplies = prefs.autoSpeakReplies,
             speechRate = prefs.speechRate,
+            themeMode = prefs.themeMode,
+            continuousVoiceEnabled = prefs.continuousVoiceEnabled,
+            webGroundingEnabled = prefs.webGroundingEnabled,
+            autoExtractMemories = prefs.autoExtractMemories,
             voiceInputMode = effectiveVoiceMode,
             lastVoiceTranscript = local.lastVoiceTranscript,
             lastVoiceReply = local.lastVoiceReply,
@@ -366,6 +387,7 @@ class VoxaViewModel(
 
     fun selectDestination(destination: AppDestination) {
         if (destination != AppDestination.VOICE) {
+            continuousVoiceLoopJob?.cancel()
             if (voiceController.state.value.isListening) {
                 voiceController.stopListening()
             }
@@ -549,8 +571,73 @@ class VoxaViewModel(
         }
     }
 
+    fun attachDocumentFromUri(uri: Uri) {
+        viewModelScope.launch {
+            val docResult = withContext(Dispatchers.IO) {
+                readAttachedDocument(appContext, uri)
+            }
+            docResult.fold(
+                onSuccess = { doc ->
+                    _localState.update {
+                        it.copy(
+                            attachedDocument = doc,
+                            errorMessage = null,
+                            statusNotice = "Attached \"${doc.displayName}\""
+                        )
+                    }
+                },
+                onFailure = { e ->
+                    _localState.update {
+                        it.copy(errorMessage = e.message ?: "Couldn't read the selected file.")
+                    }
+                }
+            )
+        }
+    }
+
     fun clearAttachedImage() {
         _localState.update { it.copy(attachedImage = null) }
+    }
+
+    fun clearAttachedDocument() {
+        _localState.update { it.copy(attachedDocument = null) }
+    }
+
+    fun setThemeMode(themeMode: ThemeMode) {
+        viewModelScope.launch {
+            preferencesRepository.setThemeMode(themeMode)
+        }
+    }
+
+    fun toggleContinuousVoice() {
+        val target = !uiState.value.continuousVoiceEnabled
+        if (!target) continuousVoiceLoopJob?.cancel()
+        viewModelScope.launch {
+            preferencesRepository.setContinuousVoiceEnabled(target)
+        }
+    }
+
+    fun toggleWebGrounding() {
+        val target = !uiState.value.webGroundingEnabled
+        viewModelScope.launch {
+            preferencesRepository.setWebGroundingEnabled(target)
+        }
+        _localState.update {
+            it.copy(
+                statusNotice = if (target) {
+                    "Live web grounding enabled for answers"
+                } else {
+                    "Live web grounding turned off"
+                }
+            )
+        }
+    }
+
+    fun toggleAutoExtractMemories() {
+        val target = !uiState.value.autoExtractMemories
+        viewModelScope.launch {
+            preferencesRepository.setAutoExtractMemories(target)
+        }
     }
 
     fun toggleAutoSpeak() {
@@ -684,6 +771,7 @@ class VoxaViewModel(
 
     fun onSignedOutCleanup() {
         generationJob?.cancel()
+        continuousVoiceLoopJob?.cancel()
         voiceController.stopSpeaking()
         voiceController.stopListening()
         voiceController.stopAudioRecording(submit = false)
@@ -693,16 +781,20 @@ class VoxaViewModel(
                 activeConversationId = null,
                 activeCustomLlmId = null,
                 messages = emptyList(),
+                attachedImage = null,
+                attachedDocument = null,
                 isGenerating = false,
                 errorMessage = null,
                 statusNotice = null,
-                lastFailedAudio = null
+                lastFailedAudio = null,
+                lastFailedDocument = null
             )
         }
     }
 
     fun startNewChat() {
         generationJob?.cancel()
+        continuousVoiceLoopJob?.cancel()
         voiceController.stopSpeaking()
         voiceController.stopListening()
         voiceController.stopAudioRecording(submit = false)
@@ -714,11 +806,13 @@ class VoxaViewModel(
                 messages = emptyList(),
                 inputText = "",
                 attachedImage = null,
+                attachedDocument = null,
                 isGenerating = false,
                 errorMessage = null,
                 statusNotice = null,
                 lastFailedPrompt = null,
                 lastFailedAudio = null,
+                lastFailedDocument = null,
                 lastVoiceTranscript = "",
                 lastVoiceReply = ""
             )
@@ -729,6 +823,7 @@ class VoxaViewModel(
         if (conversation.id.isBlank()) return
         val uid = authFlow.value.uid ?: return
         generationJob?.cancel()
+        continuousVoiceLoopJob?.cancel()
         voiceController.stopSpeaking()
 
         // Restore linked Custom LLM if this conversation was created with one
@@ -745,7 +840,9 @@ class VoxaViewModel(
                 errorMessage = null,
                 statusNotice = null,
                 lastFailedPrompt = null,
-                attachedImage = null
+                lastFailedDocument = null,
+                attachedImage = null,
+                attachedDocument = null
             )
         }
         viewModelScope.launch {
@@ -772,6 +869,39 @@ class VoxaViewModel(
         }
     }
 
+    fun setConversationPinned(conversationId: String, pinned: Boolean) {
+        if (conversationId.isBlank() || authFlow.value.uid.isNullOrBlank()) return
+        viewModelScope.launch {
+            chatHistoryRepository.setConversationPinned(conversationId, pinned)
+                .onSuccess {
+                    _localState.update {
+                        it.copy(statusNotice = if (pinned) "Pinned chat to top" else "Unpinned chat")
+                    }
+                }
+                .onFailure { e ->
+                    _localState.update {
+                        it.copy(errorMessage = e.localizedMessage ?: "Couldn't update pin state.")
+                    }
+                }
+        }
+    }
+
+    fun renameConversation(conversationId: String, newTitle: String) {
+        val cleanTitle = newTitle.trim().take(120)
+        if (conversationId.isBlank() || cleanTitle.isEmpty() || authFlow.value.uid.isNullOrBlank()) return
+        viewModelScope.launch {
+            chatHistoryRepository.renameConversation(conversationId, cleanTitle)
+                .onSuccess {
+                    _localState.update { it.copy(statusNotice = "Renamed chat to \"$cleanTitle\"") }
+                }
+                .onFailure { e ->
+                    _localState.update {
+                        it.copy(errorMessage = e.localizedMessage ?: "Couldn't rename chat.")
+                    }
+                }
+        }
+    }
+
     fun deleteConversation(conversationId: String) {
         if (conversationId.isBlank() || authFlow.value.uid.isNullOrBlank()) return
 
@@ -792,9 +922,65 @@ class VoxaViewModel(
         }
     }
 
+    fun buildMarkdownExportText(): String? {
+        val msgs = _localState.value.messages.filter { !it.isStreaming && it.content.isNotBlank() }
+        if (msgs.isEmpty()) return null
+        val convTitle = uiState.value.conversations
+            .firstOrNull { it.id == _localState.value.activeConversationId }
+            ?.title
+            ?.ifBlank { null }
+            ?: deriveConversationTitle(msgs.firstOrNull { it.role == MessageRole.USER }?.content.orEmpty(), false)
+        return formatConversationAsMarkdown(title = convTitle, messages = msgs)
+    }
+
+    fun editAndResendUserMessage(messageId: String, newContent: String) {
+        val cleaned = newContent.trim()
+        if (cleaned.isEmpty() || _localState.value.isGenerating) return
+        val currentMessages = _localState.value.messages
+        val targetIndex = currentMessages.indexOfFirst { it.id == messageId && it.role == MessageRole.USER }
+        if (targetIndex == -1) return
+
+        val targetMsg = currentMessages[targetIndex]
+        val priorMessages = currentMessages.take(targetIndex)
+        val trailingMessages = currentMessages.drop(targetIndex)
+        val activeConvId = _localState.value.activeConversationId
+
+        _localState.update {
+            it.copy(
+                messages = priorMessages,
+                errorMessage = null,
+                lastFailedPrompt = null,
+                lastFailedDocument = null
+            )
+        }
+
+        if (!activeConvId.isNullOrBlank() && trailingMessages.isNotEmpty()) {
+            val idsToDelete = trailingMessages.map { it.id }
+            viewModelScope.launch {
+                chatHistoryRepository.deleteMessages(
+                    conversationId = activeConvId,
+                    messageIds = idsToDelete,
+                    remainingMessageCount = priorMessages.size,
+                    fallbackPreview = cleaned
+                ).onFailure { e ->
+                    Log.w(TAG, "Could not remove old messages during edit & resend", e)
+                }
+            }
+        }
+
+        sendPrompt(
+            prompt = cleaned,
+            attachedImage = targetMsg.attachedImage,
+            isVoiceOrigin = targetMsg.isVoiceOrigin,
+            overrideMode = AssistantMode.fromId(targetMsg.modeId),
+            overridePriorHistory = priorMessages
+        )
+    }
+
     fun cancelGeneration() {
         generationJob?.cancel()
         generationJob = null
+        continuousVoiceLoopJob?.cancel()
         _localState.update { state ->
             val cleaned = state.messages.filterNot { it.isStreaming && it.content.isBlank() }
                 .map { if (it.isStreaming) it.copy(isStreaming = false) else it }
@@ -1057,23 +1243,61 @@ class VoxaViewModel(
     }
 
     fun stopSpeaking() {
+        continuousVoiceLoopJob?.cancel()
         voiceController.stopSpeaking()
+    }
+
+    private fun scheduleContinuousVoiceResume() {
+        continuousVoiceLoopJob?.cancel()
+        val snapshot = uiState.value
+        if (!snapshot.continuousVoiceEnabled ||
+            _localState.value.activeDestination != AppDestination.VOICE ||
+            _localState.value.isGenerating ||
+            _localState.value.errorMessage != null ||
+            _localState.value.isAppCheckError
+        ) {
+            return
+        }
+        continuousVoiceLoopJob = viewModelScope.launch {
+            delay(550L)
+            val current = _localState.value
+            if (uiState.value.continuousVoiceEnabled &&
+                current.activeDestination == AppDestination.VOICE &&
+                !current.isGenerating &&
+                !voiceController.state.value.isSpeaking &&
+                !voiceController.state.value.isListening &&
+                !voiceController.state.value.isRecordingAudio
+            ) {
+                startVoiceListening()
+            }
+        }
     }
 
     fun sendCurrentInput() {
         val state = _localState.value
         val text = state.inputText.trim()
         val image = state.attachedImage
-        if ((text.isEmpty() && image == null) || state.isGenerating) return
+        val doc = state.attachedDocument
+        if ((text.isEmpty() && image == null && doc == null) || state.isGenerating) return
 
-        val effectivePrompt = text.ifEmpty { "Analyze this photo and explain what you see." }
-        _localState.update { it.copy(inputText = "", attachedImage = null) }
-        sendPrompt(prompt = effectivePrompt, attachedImage = image, isVoiceOrigin = false)
+        val effectivePrompt = when {
+            text.isNotEmpty() -> text
+            doc != null -> "Summarize and analyze the attached file \"${doc.displayName}\"."
+            else -> "Analyze this photo and explain what you see."
+        }
+        _localState.update { it.copy(inputText = "", attachedImage = null, attachedDocument = null) }
+        sendPrompt(
+            prompt = effectivePrompt,
+            attachedImage = image,
+            attachedDocument = doc,
+            isVoiceOrigin = false
+        )
     }
 
     fun retryLastFailedPrompt() {
         val failedPrompt = _localState.value.lastFailedPrompt ?: return
         val failedAudio = _localState.value.lastFailedAudio
+        val failedDoc = _localState.value.lastFailedDocument
         val isVoice = _localState.value.activeDestination == AppDestination.VOICE || failedAudio != null
         _localState.update { state ->
             val trimmedMessages = if (
@@ -1088,10 +1312,16 @@ class VoxaViewModel(
                 messages = trimmedMessages,
                 errorMessage = null,
                 lastFailedPrompt = null,
-                lastFailedAudio = null
+                lastFailedAudio = null,
+                lastFailedDocument = null
             )
         }
-        sendPrompt(prompt = failedPrompt, attachedAudio = failedAudio, isVoiceOrigin = isVoice)
+        sendPrompt(
+            prompt = failedPrompt,
+            attachedAudio = failedAudio,
+            attachedDocument = failedDoc,
+            isVoiceOrigin = isVoice
+        )
     }
 
     fun sendStarterPrompt(prompt: String) {
@@ -1127,6 +1357,7 @@ class VoxaViewModel(
         prompt: String,
         attachedImage: Bitmap? = null,
         attachedAudio: Pair<ByteArray, String>? = null,
+        attachedDocument: AttachedDocument? = null,
         isVoiceOrigin: Boolean,
         overrideMode: AssistantMode? = null,
         overrideProfile: UserProfile? = null,
@@ -1134,6 +1365,7 @@ class VoxaViewModel(
         overridePriorHistory: List<ChatMessage>? = null
     ) {
         generationJob?.cancel()
+        continuousVoiceLoopJob?.cancel()
         voiceController.stopSpeaking()
 
         val snapshot = uiState.value
@@ -1141,7 +1373,10 @@ class VoxaViewModel(
         val activePreset = snapshot.selectedModelPreset
         val activeCustomLlm = snapshot.activeCustomLlm
         val activeProfile = overrideProfile ?: snapshot.userProfile
-        val personalContext = buildPersonalContextBlock(activeProfile, snapshot.memories)
+        val webGrounding = snapshot.webGroundingEnabled
+        val autoExtract = snapshot.autoExtractMemories
+        val existingMemories = snapshot.memories
+        val personalContext = buildPersonalContextBlock(activeProfile, existingMemories)
         val priorHistory = overridePriorHistory ?: _localState.value.messages
         val existingConvId = _localState.value.activeConversationId
         val signedInUid = authFlow.value.uid
@@ -1154,6 +1389,8 @@ class VoxaViewModel(
             hasImageAttachment = attachedImage != null,
             hasAudioAttachment = attachedAudio != null,
             attachedImage = attachedImage,
+            hasFileAttachment = attachedDocument != null,
+            attachmentName = attachedDocument?.displayName,
             modeId = activeMode.id
         )
         val assistantPlaceholder = ChatMessage(
@@ -1178,6 +1415,7 @@ class VoxaViewModel(
                 statusNotice = null,
                 lastFailedPrompt = null,
                 lastFailedAudio = null,
+                lastFailedDocument = null,
                 lastVoiceTranscript = if (isVoiceOrigin) prompt else state.lastVoiceTranscript,
                 lastVoiceReply = if (isVoiceOrigin) "" else state.lastVoiceReply
             )
@@ -1186,7 +1424,7 @@ class VoxaViewModel(
         generationJob = viewModelScope.launch {
             try {
                 // Stream Gemini reply immediately without blocking on Firestore network writes
-                val finalReply = aiRepository.streamReply(
+                val streamResult = aiRepository.streamReply(
                     mode = activeMode,
                     preset = activePreset,
                     customLlm = activeCustomLlm,
@@ -1195,6 +1433,8 @@ class VoxaViewModel(
                     userPrompt = prompt,
                     attachedImage = attachedImage,
                     attachedAudio = attachedAudio,
+                    attachedDocument = attachedDocument,
+                    webGroundingEnabled = webGrounding,
                     isVoiceConversation = isVoiceOrigin,
                     onResetStream = {
                         updateAssistantMessage(assistantPlaceholder.id, "", isStreaming = true)
@@ -1206,6 +1446,8 @@ class VoxaViewModel(
                         }
                     }
                 )
+                val finalReply = streamResult.text
+                val finalCitations = streamResult.citations
 
                 if (finalReply.isBlank()) {
                     removeMessage(assistantPlaceholder.id)
@@ -1214,13 +1456,19 @@ class VoxaViewModel(
                             isGenerating = false,
                             errorMessage = "Voxa returned an empty response. Please try again.",
                             lastFailedPrompt = prompt,
-                            lastFailedAudio = attachedAudio
+                            lastFailedAudio = attachedAudio,
+                            lastFailedDocument = attachedDocument
                         )
                     }
                     return@launch
                 }
 
-                updateAssistantMessage(assistantPlaceholder.id, finalReply, isStreaming = false)
+                updateAssistantMessage(
+                    messageId = assistantPlaceholder.id,
+                    text = finalReply,
+                    isStreaming = false,
+                    citations = finalCitations
+                )
 
                 _localState.update { state ->
                     state.copy(
@@ -1239,12 +1487,47 @@ class VoxaViewModel(
                             skipUserMessageInsert = isRegenerating && !existingConvId.isNullOrBlank(),
                             prompt = prompt,
                             reply = finalReply,
+                            citations = finalCitations,
                             modeId = activeMode.id,
                             customLlmId = activeCustomLlm?.id,
                             isVoiceOrigin = isVoiceOrigin,
                             attachedImage = attachedImage,
+                            attachmentName = attachedDocument?.displayName,
                             priorCount = priorHistory.size
                         )
+                    }
+
+                    // Silently extract durable personal memories in the background
+                    if (autoExtract && !isRegenerating && attachedAudio == null) {
+                        viewModelScope.launch {
+                            val extracted = aiRepository.extractMemoriesFromMessage(
+                                userMessage = prompt,
+                                existingMemories = existingMemories
+                            )
+                            if (extracted.isNotEmpty()) {
+                                var savedCount = 0
+                                extracted.forEach { draft ->
+                                    profileRepository.addMemory(
+                                        title = draft.title,
+                                        detail = draft.detail,
+                                        category = draft.category,
+                                        pinned = false
+                                    ).onSuccess { savedCount++ }
+                                }
+                                if (savedCount > 0) {
+                                    val firstTitle = extracted.first().title
+                                    _localState.update { state ->
+                                        state.copy(
+                                            statusNotice = if (savedCount == 1) {
+                                                "Auto-saved memory: $firstTitle"
+                                            } else {
+                                                "Auto-saved $savedCount memories to vault"
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -1259,7 +1542,8 @@ class VoxaViewModel(
                         isGenerating = false,
                         errorMessage = "Response timed out. Check your connection and tap Retry.",
                         lastFailedPrompt = prompt,
-                        lastFailedAudio = attachedAudio
+                        lastFailedAudio = attachedAudio,
+                        lastFailedDocument = attachedDocument
                     )
                 }
             } catch (e: CancellationException) {
@@ -1273,7 +1557,8 @@ class VoxaViewModel(
                         errorMessage = e.localizedMessage ?: "Couldn't reach Gemini AI. Please try again.",
                         isAppCheckError = isAppCheckError(e),
                         lastFailedPrompt = prompt,
-                        lastFailedAudio = attachedAudio
+                        lastFailedAudio = attachedAudio,
+                        lastFailedDocument = attachedDocument
                     )
                 }
             }
@@ -1287,15 +1572,17 @@ class VoxaViewModel(
         skipUserMessageInsert: Boolean,
         prompt: String,
         reply: String,
+        citations: List<CitationSource>,
         modeId: String,
         customLlmId: String?,
         isVoiceOrigin: Boolean,
         attachedImage: Bitmap?,
+        attachmentName: String?,
         priorCount: Int
     ) {
         var convId = existingConvId
         val isFirstTurn = convId == null
-        val title = deriveConversationTitle(prompt, attachedImage != null)
+        val title = deriveConversationTitle(prompt, attachedImage != null, attachmentName)
         if (convId == null) {
             chatHistoryRepository.createConversation(
                 title = title,
@@ -1324,6 +1611,7 @@ class VoxaViewModel(
                 isVoiceOrigin = isVoiceOrigin,
                 hasImageAttachment = attachedImage != null,
                 attachedImage = attachedImage,
+                attachmentName = attachmentName,
                 customLlmId = customLlmId,
                 newMessageCount = priorCount + 1,
                 updatedTitle = if (isFirstTurn) title else null
@@ -1344,6 +1632,7 @@ class VoxaViewModel(
             modeId = modeId,
             isVoiceOrigin = isVoiceOrigin,
             hasImageAttachment = false,
+            citations = citations,
             customLlmId = customLlmId,
             newMessageCount = priorCount + 2
         ).onSuccess { savedAssistantDocId ->
@@ -1367,11 +1656,80 @@ class VoxaViewModel(
         }
     }
 
-    private fun deriveConversationTitle(prompt: String, hasImage: Boolean): String {
+    private fun deriveConversationTitle(
+        prompt: String,
+        hasImage: Boolean,
+        attachmentName: String? = null
+    ): String {
         val cleaned = prompt.replace("\n", " ").trim()
+        if (cleaned.isEmpty() && !attachmentName.isNullOrBlank()) return attachmentName.take(64)
         if (cleaned.isEmpty() && hasImage) return "Photo Analysis"
         val words = cleaned.split(Regex("\\s+")).take(7).joinToString(" ")
         return words.take(64).ifBlank { "New Conversation" }
+    }
+
+    private fun readAttachedDocument(
+        context: Context,
+        uri: Uri
+    ): Result<AttachedDocument> {
+        return try {
+            val resolver = context.contentResolver
+            var displayName = "attachment"
+            var reportedSize = -1L
+            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)
+                ?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (nameIdx >= 0) {
+                            displayName = cursor.getString(nameIdx)?.trim().orEmpty().ifBlank { "attachment" }
+                        }
+                        val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                        if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) {
+                            reportedSize = cursor.getLong(sizeIdx)
+                        }
+                    }
+                }
+            if (reportedSize > MAX_DOCUMENT_BYTES) {
+                return Result.failure(IllegalArgumentException("File exceeds the 15 MB limit. Choose a smaller PDF or text file."))
+            }
+            val mimeType = resolver.getType(uri)?.takeIf { it.isNotBlank() }
+                ?: when {
+                    displayName.endsWith(".pdf", ignoreCase = true) -> "application/pdf"
+                    displayName.endsWith(".md", ignoreCase = true) -> "text/markdown"
+                    displayName.endsWith(".csv", ignoreCase = true) -> "text/csv"
+                    displayName.endsWith(".json", ignoreCase = true) -> "application/json"
+                    else -> "text/plain"
+                }
+            val bytes = resolver.openInputStream(uri)?.use { stream ->
+                val out = java.io.ByteArrayOutputStream()
+                val buf = ByteArray(16 * 1024)
+                var total = 0
+                while (true) {
+                    val read = stream.read(buf)
+                    if (read <= 0) break
+                    total += read
+                    if (total > MAX_DOCUMENT_BYTES) {
+                        return Result.failure(IllegalArgumentException("File exceeds the 15 MB limit. Choose a smaller PDF or text file."))
+                    }
+                    out.write(buf, 0, read)
+                }
+                out.toByteArray()
+            } ?: return Result.failure(IllegalStateException("Couldn't open the selected file."))
+
+            if (bytes.isEmpty()) {
+                return Result.failure(IllegalArgumentException("The selected file is empty."))
+            }
+            Result.success(
+                AttachedDocument(
+                    bytes = bytes,
+                    mimeType = mimeType,
+                    displayName = displayName.take(120)
+                )
+            )
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to read attached document", e)
+            Result.failure(e)
+        }
     }
 
     private fun decodeDownscaledBitmap(
@@ -1406,12 +1764,24 @@ class VoxaViewModel(
         }
     }
 
-    private fun updateAssistantMessage(messageId: String, text: String, isStreaming: Boolean) {
+    private fun updateAssistantMessage(
+        messageId: String,
+        text: String,
+        isStreaming: Boolean,
+        citations: List<CitationSource>? = null
+    ) {
         _localState.update { state ->
             state.copy(
                 messages = state.messages.map { msg ->
-                    if (msg.id == messageId) msg.copy(content = text, isStreaming = isStreaming)
-                    else msg
+                    if (msg.id == messageId) {
+                        msg.copy(
+                            content = text,
+                            isStreaming = isStreaming,
+                            citations = citations ?: msg.citations
+                        )
+                    } else {
+                        msg
+                    }
                 }
             )
         }
@@ -1426,6 +1796,7 @@ class VoxaViewModel(
     override fun onCleared() {
         super.onCleared()
         generationJob?.cancel()
+        continuousVoiceLoopJob?.cancel()
         voiceController.release()
     }
 }

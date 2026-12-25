@@ -96,6 +96,7 @@ fun VoiceModeScreen(
     onReplayLastReply: () -> Unit,
     onRetryFailedPrompt: () -> Unit,
     onUpdateSpeechRate: (Float) -> Unit,
+    onToggleContinuousVoice: () -> Unit = {},
     onOpenChatTab: () -> Unit,
     onFixAppCheckClick: () -> Unit = {},
     onDismissError: () -> Unit,
@@ -325,6 +326,19 @@ fun VoiceModeScreen(
                         modifier = Modifier.testTag("voice_mode_record_chip")
                     )
                 }
+                item {
+                    FilterChip(
+                        selected = uiState.continuousVoiceEnabled,
+                        onClick = onToggleContinuousVoice,
+                        label = {
+                            Text(
+                                text = stringResource(R.string.voice_hands_free_label),
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        },
+                        modifier = Modifier.testTag("voice_hands_free_chip")
+                    )
+                }
                 if (uiState.voiceState.isSystemVoiceAvailable) {
                     item {
                         AssistChip(
@@ -340,6 +354,14 @@ fun VoiceModeScreen(
                         )
                     }
                 }
+            }
+            if (uiState.continuousVoiceEnabled) {
+                Text(
+                    text = stringResource(R.string.voice_hands_free_active),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.secondary,
+                    textAlign = TextAlign.Center
+                )
             }
 
             // Permission / Availability / Error cards

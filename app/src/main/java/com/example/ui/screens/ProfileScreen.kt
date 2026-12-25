@@ -42,6 +42,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -61,6 +62,7 @@ import com.example.model.CommunicationStyle
 import com.example.model.MemoryCategory
 import com.example.model.PersonalMemory
 import com.example.model.UserProfile
+import com.example.ui.theme.ThemeMode
 import com.example.viewmodel.CloudDataState
 import com.example.viewmodel.VoxaUiState
 
@@ -77,6 +79,10 @@ fun ProfileScreen(
     onTogglePinMemory: (PersonalMemory) -> Unit,
     onDeleteMemory: (String) -> Unit,
     onTestPersonalKnowledge: (UserProfile) -> Unit,
+    onSelectThemeMode: (ThemeMode) -> Unit = {},
+    onToggleAutoExtractMemories: () -> Unit = {},
+    onToggleWebGrounding: () -> Unit = {},
+    onToggleContinuousVoice: () -> Unit = {},
     onOpenAppCheckSetup: () -> Unit = {},
     onSignOut: () -> Unit,
     onDismissNotice: () -> Unit,
@@ -588,6 +594,55 @@ fun ProfileScreen(
             }
 
             item {
+                ProfileSectionCard(title = stringResource(R.string.profile_appearance_title)) {
+                    Text(
+                        text = stringResource(R.string.profile_appearance_desc),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        ThemeMode.entries.forEach { mode ->
+                            FilterChip(
+                                selected = uiState.themeMode == mode,
+                                onClick = { onSelectThemeMode(mode) },
+                                label = { Text(mode.label) },
+                                modifier = Modifier.testTag("theme_mode_${mode.name.lowercase()}")
+                            )
+                        }
+                    }
+                }
+            }
+
+            item {
+                ProfileSectionCard(title = stringResource(R.string.profile_assistant_settings_title)) {
+                    PreferenceSwitchRow(
+                        title = stringResource(R.string.profile_auto_extract_memories),
+                        subtitle = stringResource(R.string.profile_auto_extract_memories_desc),
+                        checked = uiState.autoExtractMemories,
+                        onCheckedChange = { onToggleAutoExtractMemories() },
+                        tag = "toggle_auto_extract_memories"
+                    )
+                    PreferenceSwitchRow(
+                        title = stringResource(R.string.profile_web_grounding_default),
+                        subtitle = stringResource(R.string.profile_web_grounding_default_desc),
+                        checked = uiState.webGroundingEnabled,
+                        onCheckedChange = { onToggleWebGrounding() },
+                        tag = "toggle_web_grounding_default"
+                    )
+                    PreferenceSwitchRow(
+                        title = stringResource(R.string.profile_hands_free_voice),
+                        subtitle = stringResource(R.string.profile_hands_free_voice_desc),
+                        checked = uiState.continuousVoiceEnabled,
+                        onCheckedChange = { onToggleContinuousVoice() },
+                        tag = "toggle_continuous_voice_setting"
+                    )
+                }
+            }
+
+            item {
                 ProfileSectionCard(title = "App Check & Device Diagnostics") {
                     Text(
                         text = "Inspect APK signing certificate fingerprints or register a Firebase App Check debug token for physical phone testing.",
@@ -649,6 +704,39 @@ private fun ProfileSectionCard(
             )
             content()
         }
+    }
+}
+
+@Composable
+private fun PreferenceSwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    tag: String
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            modifier = Modifier.testTag(tag)
+        )
     }
 }
 

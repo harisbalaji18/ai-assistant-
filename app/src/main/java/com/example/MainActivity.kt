@@ -53,7 +53,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -68,6 +70,7 @@ import com.example.auth.signOutFromVoxa
 import com.example.data.ChatHistoryRepository
 import com.example.data.CustomLlmRepository
 import com.example.data.PersonalProfileRepository
+import com.example.data.UserPreferences
 import com.example.data.UserPreferencesRepository
 import com.example.model.AppDestination
 import com.example.ui.components.AppCheckSetupDialog
@@ -77,6 +80,7 @@ import com.example.ui.screens.ChatScreen
 import com.example.ui.screens.LlmStudioScreen
 import com.example.ui.screens.ProfileScreen
 import com.example.ui.screens.VoiceModeScreen
+import com.example.ui.theme.ThemeMode
 import com.example.ui.theme.VoxaTheme
 import com.example.viewmodel.VoiceInputMode
 import com.example.viewmodel.VoxaViewModel
@@ -84,6 +88,7 @@ import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
+import java.io.File
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -101,7 +106,25 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val firebaseReady = remember { ensureFirebaseInitialized(this) }
-            VoxaTheme {
+            val prefsRepo = remember { UserPreferencesRepository(applicationContext) }
+            val rootPrefs by prefsRepo.preferencesFlow.collectAsStateWithLifecycle(
+                initialValue = UserPreferences()
+            )
+            val isDark = when (rootPrefs.themeMode) {
+                ThemeMode.SYSTEM -> isSystemInDarkTheme()
+                ThemeMode.LIGHT -> false
+                ThemeMode.DARK -> true
+            }
+            DisposableEffect(isDark) {
+                val style = if (isDark) {
+                    SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+                } else {
+                    SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+                }
+                enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
+                onDispose {}
+            }
+            VoxaTheme(themeMode = rootPrefs.themeMode) {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
@@ -249,6 +272,30 @@ private fun VoxaAuthenticatedApp(
         }
     }
 
+    // Zero-permission full-resolution Camera capture via FileProvider cache
+    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
+    val cameraCaptureLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture()
+    ) { saved ->
+        val captured = pendingCameraUri
+        pendingCameraUri = null
+        if (saved && captured != null) {
+            viewModel.attachImageFromUri(captured)
+        }
+    }
+
+    // Zero-permission PDF / text document picker
+    val documentPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.attachDocumentFromUri(uri)
+        }
+    }
+
+    val cameraErrorText = stringResource(R.string.chat_camera_error)
+    val exportEmptyText = stringResource(R.string.chat_export_empty)
+
     // System voice recognition sheet fallback (RecognizerIntent)
     val systemVoiceLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
@@ -338,6 +385,46 @@ private fun VoxaAuthenticatedApp(
         )
     }
 
+    fun launchCameraCapture() {
+        try {
+            val captureDir = File(context.cacheDir, "camera_captures").apply { mkdirs() }
+            val imageFile = File(captureDir, "voxa_cam_${System.currentTimeMillis()}.jpg")
+            val authority = "${context.packageName}.fileprovider"
+            val contentUri = FileProvider.getUriForFile(context, authority, imageFile)
+            pendingCameraUri = contentUri
+            cameraCaptureLauncher.launch(contentUri)
+        } catch (_: Exception) {
+            pendingCameraUri = null
+            viewModel.showStatusNotice(cameraErrorText)
+        }
+    }
+
+    fun launchDocumentPicker() {
+        documentPickerLauncher.launch(
+            arrayOf(
+                "application/pdf",
+                "text/plain",
+                "text/markdown",
+                "text/csv",
+                "application/json"
+            )
+        )
+    }
+
+    fun exportConversationMarkdown() {
+        val markdown = viewModel.buildMarkdownExportText()
+        if (markdown.isNullOrBlank()) {
+            viewModel.showStatusNotice(exportEmptyText)
+            return
+        }
+        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "Voxa Conversation Export")
+            putExtra(Intent.EXTRA_TEXT, markdown)
+        }
+        context.startActivity(Intent.createChooser(shareIntent, "Export Voxa Chat (Markdown)"))
+    }
+
     BackHandler(enabled = drawerState.isOpen) {
         scope.launch { drawerState.close() }
     }
@@ -375,6 +462,10 @@ private fun VoxaAuthenticatedApp(
                     viewModel.selectConversation(conv)
                     scope.launch { drawerState.close() }
                 },
+                onTogglePinConversation = { conv ->
+                    viewModel.setConversationPinned(conv.id, !conv.pinned)
+                },
+                onRenameConversation = viewModel::renameConversation,
                 onDeleteConversation = viewModel::deleteConversation,
                 onSelectCustomLlm = { llm ->
                     viewModel.selectCustomLlm(llm)
@@ -419,7 +510,10 @@ private fun VoxaAuthenticatedApp(
                         onSelectMode = viewModel::selectMode,
                         onInputChanged = viewModel::updateInputText,
                         onPickPhotoClick = ::launchPhotoPicker,
+                        onTakeCameraPhotoClick = ::launchCameraCapture,
+                        onPickFileClick = ::launchDocumentPicker,
                         onRemovePhotoClick = viewModel::clearAttachedImage,
+                        onRemoveDocumentClick = viewModel::clearAttachedDocument,
                         onSendClick = viewModel::sendCurrentInput,
                         onCancelGeneration = viewModel::cancelGeneration,
                         onMicClick = ::requestMicAndListen,
@@ -430,6 +524,9 @@ private fun VoxaAuthenticatedApp(
                         },
                         onStarterClick = viewModel::sendStarterPrompt,
                         onToggleAutoSpeak = viewModel::toggleAutoSpeak,
+                        onToggleWebGrounding = viewModel::toggleWebGrounding,
+                        onExportMarkdown = ::exportConversationMarkdown,
+                        onEditAndResendMessage = viewModel::editAndResendUserMessage,
                         onNewChatClick = viewModel::startNewChat,
                         onSpeakMessage = viewModel::toggleSpeakMessage,
                         onRegenerateLast = viewModel::regenerateLastResponse,
@@ -466,6 +563,7 @@ private fun VoxaAuthenticatedApp(
                         onReplayLastReply = viewModel::replayLastVoiceReply,
                         onRetryFailedPrompt = viewModel::retryLastFailedPrompt,
                         onUpdateSpeechRate = viewModel::updateSpeechRate,
+                        onToggleContinuousVoice = viewModel::toggleContinuousVoice,
                         onOpenChatTab = { viewModel.selectDestination(AppDestination.CHAT) },
                         onFixAppCheckClick = viewModel::openAppCheckDialog,
                         onDismissError = viewModel::dismissError
@@ -482,6 +580,10 @@ private fun VoxaAuthenticatedApp(
                         onTogglePinMemory = viewModel::toggleMemoryPinned,
                         onDeleteMemory = viewModel::deleteMemory,
                         onTestPersonalKnowledge = viewModel::saveProfileAndTestInChat,
+                        onSelectThemeMode = viewModel::setThemeMode,
+                        onToggleAutoExtractMemories = viewModel::toggleAutoExtractMemories,
+                        onToggleWebGrounding = viewModel::toggleWebGrounding,
+                        onToggleContinuousVoice = viewModel::toggleContinuousVoice,
                         onOpenAppCheckSetup = viewModel::openAppCheckDialog,
                         onSignOut = {
                             viewModel.onSignedOutCleanup()

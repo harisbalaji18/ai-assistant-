@@ -86,6 +86,7 @@ service cloud.firestore {
         data.lastMessagePreview is string && data.lastMessagePreview.size() <= 240 &&
         data.modeId is string && data.modeId.size() >= 1 && data.modeId.size() <= 40 &&
         (!('customLlmId' in data) || data.customLlmId == null || (data.customLlmId is string && data.customLlmId.size() <= 128)) &&
+        (!('pinned' in data) || data.pinned is bool) &&
         data.messageCount is int && data.messageCount >= 0 && data.messageCount <= 5000 &&
         data.createdAt is timestamp && data.createdAt <= request.time &&
         data.updatedAt is timestamp && data.updatedAt <= request.time;
@@ -100,6 +101,8 @@ service cloud.firestore {
         data.isVoiceOrigin is bool &&
         data.hasImageAttachment is bool &&
         (!('imageThumbnailBase64' in data) || data.imageThumbnailBase64 == null || (data.imageThumbnailBase64 is string && data.imageThumbnailBase64.size() <= 180000)) &&
+        (!('attachmentName' in data) || data.attachmentName == null || (data.attachmentName is string && data.attachmentName.size() <= 160)) &&
+        (!('citations' in data) || data.citations == null || (data.citations is list && data.citations.size() <= 12)) &&
         data.createdAt is timestamp && data.createdAt <= request.time;
     }
 
@@ -180,7 +183,7 @@ service cloud.firestore {
           isValidId(userId) &&
           isValidId(conversationId) &&
           incoming().keys().hasAll(['userId', 'title', 'lastMessagePreview', 'modeId', 'messageCount', 'createdAt', 'updatedAt']) &&
-          incoming().keys().hasOnly(['userId', 'title', 'lastMessagePreview', 'modeId', 'customLlmId', 'messageCount', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['userId', 'title', 'lastMessagePreview', 'modeId', 'customLlmId', 'pinned', 'messageCount', 'createdAt', 'updatedAt']) &&
           isValidConversation(incoming());
 
         allow update: if isOwner(userId) &&
@@ -190,7 +193,7 @@ service cloud.firestore {
           incoming().userId == existing().userId &&
           incoming().createdAt == existing().createdAt &&
           incoming().diff(existing()).affectedKeys().hasOnly([
-            'title', 'lastMessagePreview', 'modeId', 'customLlmId', 'messageCount', 'updatedAt'
+            'title', 'lastMessagePreview', 'modeId', 'customLlmId', 'pinned', 'messageCount', 'updatedAt'
           ]);
 
         allow delete: if isOwner(userId) && isValidId(userId) && isValidId(conversationId);
@@ -205,7 +208,7 @@ service cloud.firestore {
             isValidId(conversationId) &&
             isValidId(messageId) &&
             incoming().keys().hasAll(['userId', 'role', 'content', 'modeId', 'isVoiceOrigin', 'hasImageAttachment', 'createdAt']) &&
-            incoming().keys().hasOnly(['userId', 'role', 'content', 'modeId', 'isVoiceOrigin', 'hasImageAttachment', 'imageThumbnailBase64', 'createdAt']) &&
+            incoming().keys().hasOnly(['userId', 'role', 'content', 'modeId', 'isVoiceOrigin', 'hasImageAttachment', 'imageThumbnailBase64', 'attachmentName', 'citations', 'createdAt']) &&
             isValidStoredMessage(incoming());
 
           allow update: if false;

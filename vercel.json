@@ -12,27 +12,32 @@
   "redirects": [
     {
       "source": "/downloads/Voxa-v1.1.apk",
-      "destination": "/downloads/Voxa-v1.6.apk",
+      "destination": "/downloads/Voxa-v2.0.apk",
       "permanent": false
     },
     {
       "source": "/downloads/Voxa-v1.2.apk",
-      "destination": "/downloads/Voxa-v1.6.apk",
+      "destination": "/downloads/Voxa-v2.0.apk",
       "permanent": false
     },
     {
       "source": "/downloads/Voxa-v1.3.apk",
-      "destination": "/downloads/Voxa-v1.6.apk",
+      "destination": "/downloads/Voxa-v2.0.apk",
       "permanent": false
     },
     {
       "source": "/downloads/Voxa-v1.4.apk",
-      "destination": "/downloads/Voxa-v1.6.apk",
+      "destination": "/downloads/Voxa-v2.0.apk",
       "permanent": false
     },
     {
       "source": "/downloads/Voxa-v1.5.apk",
-      "destination": "/downloads/Voxa-v1.6.apk",
+      "destination": "/downloads/Voxa-v2.0.apk",
+      "permanent": false
+    },
+    {
+      "source": "/downloads/Voxa-v1.6.apk",
+      "destination": "/downloads/Voxa-v2.0.apk",
       "permanent": false
     }
   ],
@@ -46,7 +51,7 @@
         },
         {
           "key": "Content-Disposition",
-          "value": "attachment; filename=\"Voxa-v1.6.apk\""
+          "value": "attachment; filename=\"Voxa-v2.0.apk\""
         },
         {
           "key": "Cache-Control",
