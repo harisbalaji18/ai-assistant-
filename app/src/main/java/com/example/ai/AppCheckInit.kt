@@ -33,8 +33,9 @@ private const val KEY_DEVICE_DEBUG_UUID = "device_debug_uuid"
 private const val KEY_ACTIVE_PROVIDER = "active_provider"
 private const val KEY_COOLDOWN_UNTIL_MS = "cooldown_until_ms"
 private const val KEY_LAST_ERROR_MSG = "last_error_msg"
+private const val KEY_LAST_ROOT_ERROR_MSG = "last_root_error_msg"
 private const val KEY_APP_CHECK_SCHEMA_VERSION = "app_check_schema_version"
-private const val CURRENT_SCHEMA_VERSION = 2
+private const val CURRENT_SCHEMA_VERSION = 4
 
 private const val PROVIDER_DEBUG = "debug"
 private const val PROVIDER_RECAPTCHA = "recaptcha"
@@ -54,6 +55,10 @@ private var inMemoryCooldownUntilMs: Long = 0L
 var lastAppCheckErrorMessage: String? = null
     private set
 
+@Volatile
+var lastAppCheckRootErrorMessage: String? = null
+    private set
+
 class AppCheckBackoffException(
     val remainingSeconds: Int,
     message: String,
@@ -71,6 +76,7 @@ data class AppCheckStatusInfo(
     val deviceDebugToken: String,
     val hasCustomUserDebugToken: Boolean,
     val lastError: String?,
+    val lastRootError: String? = null,
     val cooldownRemainingSeconds: Int = 0
 ) {
     val isRateLimited: Boolean
@@ -144,6 +150,10 @@ fun configureAppCheck(context: Context, intent: Intent?) {
             val storedError = metaPrefs.getString(KEY_LAST_ERROR_MSG, null)
             if (!storedError.isNullOrBlank() && lastAppCheckErrorMessage.isNullOrBlank()) {
                 lastAppCheckErrorMessage = storedError
+            }
+            val storedRootError = metaPrefs.getString(KEY_LAST_ROOT_ERROR_MSG, null)
+            if (!storedRootError.isNullOrBlank() && lastAppCheckRootErrorMessage.isNullOrBlank()) {
+                lastAppCheckRootErrorMessage = storedRootError
             }
             val storedCooldown = metaPrefs.getLong(KEY_COOLDOWN_UNTIL_MS, 0L)
             if (storedCooldown > inMemoryCooldownUntilMs) {
@@ -345,33 +355,62 @@ internal fun getAppCheckCooldownRemainingMs(context: Context): Long {
     return (effectiveUntil - System.currentTimeMillis()).coerceAtLeast(0L)
 }
 
+internal fun isTransientNetworkError(error: Throwable): Boolean {
+    val combined = generateSequence(error) { it.cause }
+        .mapNotNull { it.message }
+        .joinToString(" | ")
+        .lowercase()
+    return "unable to resolve host" in combined ||
+        "unknownhostexception" in combined ||
+        "failed to connect" in combined ||
+        "socket timeout" in combined ||
+        "sockettimeoutexception" in combined ||
+        "network is unreachable" in combined ||
+        "no address associated" in combined
+}
+
 internal fun recordAppCheckFailure(context: Context, error: Throwable) {
     val appContext = context.applicationContext ?: context
-    val detail = error.localizedMessage ?: error.message ?: error.javaClass.simpleName
+    val detail = (error.localizedMessage ?: error.message ?: error.javaClass.simpleName).trim()
+    val isLocalRateLimit = isAppCheckRateLimitError(error)
+    val isNetworkDrop = !isLocalRateLimit && isTransientNetworkError(error)
     lastAppCheckErrorMessage = detail
-    val cooldownMs = if (isAppCheckRateLimitError(error)) {
+    if (isNetworkDrop) {
+        // Don't lock out App Check for transient offline/DNS blips.
+        Log.w(TAG, "Skipping App Check cooldown for transient network error: $detail")
+        return
+    }
+    val cooldownMs = if (isLocalRateLimit) {
         RATE_LIMIT_COOLDOWN_MS
     } else {
+        // Preserve the real underlying HTTP / reCAPTCHA error so Firebase's local
+        // RetryManager "Too many attempts." error never masks what actually failed.
+        lastAppCheckRootErrorMessage = detail
         FAILURE_COOLDOWN_MS
     }
     val untilMs = System.currentTimeMillis() + cooldownMs
     inMemoryCooldownUntilMs = maxOf(inMemoryCooldownUntilMs, untilMs)
-    appContext.getSharedPreferences(APPCHECK_META_PREFS, Context.MODE_PRIVATE)
+    val editor = appContext.getSharedPreferences(APPCHECK_META_PREFS, Context.MODE_PRIVATE)
         .edit()
         .putLong(KEY_COOLDOWN_UNTIL_MS, inMemoryCooldownUntilMs)
         .putString(KEY_LAST_ERROR_MSG, detail)
-        .commit()
-    Log.w(TAG, "App Check cooldown active for ${cooldownMs / 1000}s after failure: $detail")
+    if (!isLocalRateLimit) {
+        editor.putString(KEY_LAST_ROOT_ERROR_MSG, detail)
+    }
+    editor.commit()
+    Log.w(TAG, "App Check cooldown active for ${cooldownMs / 1000}s after failure (isRateLimit=$isLocalRateLimit): $detail")
 }
 
 internal fun clearAppCheckCooldown(context: Context) {
     val appContext = context.applicationContext ?: context
     inMemoryCooldownUntilMs = 0L
     lastAppCheckErrorMessage = null
+    lastAppCheckRootErrorMessage = null
     appContext.getSharedPreferences(APPCHECK_META_PREFS, Context.MODE_PRIVATE)
         .edit()
         .remove(KEY_COOLDOWN_UNTIL_MS)
         .remove(KEY_LAST_ERROR_MSG)
+        .remove(KEY_LAST_ROOT_ERROR_MSG)
         .commit()
 }
 
@@ -379,6 +418,7 @@ internal fun resetAppCheckStateForTests() {
     installedProviderMode = null
     inMemoryCooldownUntilMs = 0L
     lastAppCheckErrorMessage = null
+    lastAppCheckRootErrorMessage = null
 }
 
 fun getOrCreateDeviceDebugToken(context: Context): String {
@@ -434,6 +474,7 @@ fun getAppCheckStatusInfo(context: Context): AppCheckStatusInfo {
         deviceDebugToken = getOrCreateDeviceDebugToken(appContext),
         hasCustomUserDebugToken = hasCustomUser,
         lastError = lastAppCheckErrorMessage,
+        lastRootError = lastAppCheckRootErrorMessage,
         cooldownRemainingSeconds = remainingSeconds
     )
 }
@@ -475,7 +516,10 @@ suspend fun applyCustomAppCheckDebugToken(context: Context, rawToken: String): R
             }
 
             debugPrefs.edit().putString(DEBUG_SECRET_KEY, cleaned).commit()
-            tokenPrefs.edit().clear().commit()
+            if (tokenOrProviderChanged) {
+                tokenPrefs.edit().clear().commit()
+                clearAppCheckCooldown(appContext)
+            }
             metaPrefs.edit()
                 .putString(KEY_USER_DEBUG_TOKEN, cleaned)
                 .putString(KEY_DEVICE_DEBUG_UUID, cleaned)
@@ -483,17 +527,13 @@ suspend fun applyCustomAppCheckDebugToken(context: Context, rawToken: String): R
                 .putInt(KEY_APP_CHECK_SCHEMA_VERSION, CURRENT_SCHEMA_VERSION)
                 .commit()
 
-            if (tokenOrProviderChanged) {
-                clearAppCheckCooldown(appContext)
-            }
-
             FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
                 DebugAppCheckProviderFactory.getInstance(),
                 false
             )
             installedProviderMode = PROVIDER_DEBUG
 
-            val token = FirebaseAppCheck.getInstance().getAppCheckToken(true).await()
+            val token = FirebaseAppCheck.getInstance().getAppCheckToken(tokenOrProviderChanged).await()
             if (token.token.isBlank()) {
                 val err = IllegalStateException("Firebase App Check returned an empty token.")
                 recordAppCheckFailure(appContext, err)
@@ -508,9 +548,11 @@ suspend fun applyCustomAppCheckDebugToken(context: Context, rawToken: String): R
             Log.e(TAG, "applyCustomAppCheckDebugToken failed", e)
             val msg = lastAppCheckErrorMessage.orEmpty()
             val lower = msg.lowercase()
+            val rootHint = lastAppCheckRootErrorMessage?.takeIf { it.isNotBlank() }
+                ?.let { " Real cause: $it." }.orEmpty()
             val helpful = when {
                 isAppCheckRateLimitError(e) ->
-                    "Firebase temporarily paused App Check requests (Too many attempts). Wait about 60 seconds, register this UUID in Firebase Console first, or switch to reCAPTCHA Enterprise. ($msg)"
+                    "Firebase locked out App Check locally (Too many attempts).$rootHint Force-stop Voxa to reset Firebase's retry timer, register this UUID in Firebase Console first, or switch to reCAPTCHA Enterprise."
                 "403" in lower || "attestation" in lower ->
                     "Token not yet allowed by Firebase. In Firebase Console go to Security → App Check → Apps → com.aistudio.voxaassistant.qwkzmp → ⋮ → Manage debug tokens → Add debug token, paste this UUID and Save, then tap Verify Debug Token."
                 else ->
@@ -550,7 +592,10 @@ suspend fun switchToRecaptchaAppCheck(context: Context): Result<String> {
             }
 
             debugPrefs.edit().remove(DEBUG_SECRET_KEY).commit()
-            tokenPrefs.edit().clear().commit()
+            if (switchingFromOtherProvider) {
+                tokenPrefs.edit().clear().commit()
+                clearAppCheckCooldown(appContext)
+            }
             metaPrefs.edit()
                 .remove(KEY_USER_DEBUG_TOKEN)
                 .remove(KEY_DEVICE_DEBUG_UUID)
@@ -558,10 +603,6 @@ suspend fun switchToRecaptchaAppCheck(context: Context): Result<String> {
                 .putString(KEY_ACTIVE_PROVIDER, PROVIDER_RECAPTCHA)
                 .putInt(KEY_APP_CHECK_SCHEMA_VERSION, CURRENT_SCHEMA_VERSION)
                 .commit()
-
-            if (switchingFromOtherProvider) {
-                clearAppCheckCooldown(appContext)
-            }
 
             if (!installRecaptchaProvider(appContext, forceReinstall = true)) {
                 return@withLock Result.failure(
@@ -582,8 +623,10 @@ suspend fun switchToRecaptchaAppCheck(context: Context): Result<String> {
             recordAppCheckFailure(context, e)
             Log.e(TAG, "switchToRecaptchaAppCheck failed", e)
             val rawDetail = e.localizedMessage ?: e.javaClass.simpleName
+            val rootHint = lastAppCheckRootErrorMessage?.takeIf { it.isNotBlank() }
+                ?.let { " Real cause: $it." }.orEmpty()
             val msg = if (isAppCheckRateLimitError(e)) {
-                "Firebase temporarily paused App Check requests (Too many attempts). Wait about 60 seconds and try again. ($rawDetail)"
+                "Firebase locked out App Check locally (Too many attempts).$rootHint Force-stop Voxa to reset Firebase's in-memory retry timer, then try again."
             } else {
                 rawDetail
             }
@@ -621,12 +664,6 @@ suspend fun ensureAppCheckTokenReady(context: Context, forceRefresh: Boolean): R
                         message = "Too many attempts. Waiting ${secs}s before retrying App Check."
                     )
                 )
-            }
-
-            val persistenceKey = FirebaseApp.getInstance().persistenceKey
-            val tokenPrefs = appContext.getSharedPreferences("$TOKEN_STORE_PREFIX$persistenceKey", Context.MODE_PRIVATE)
-            if (forceRefresh) {
-                tokenPrefs.edit().clear().commit()
             }
 
             val appCheckToken = FirebaseAppCheck.getInstance().getAppCheckToken(forceRefresh).await()
@@ -696,23 +733,28 @@ internal fun buildAppCheckDiagnosticMessage(
     isUsingDebugProvider: Boolean = false
 ): String {
     val primary = tokenRefreshError ?: originalError
+    val rootCause = lastAppCheckRootErrorMessage?.trim().orEmpty()
     if (primary is AppCheckBackoffException) {
+        val causeSuffix = if (rootCause.isNotEmpty()) " Real cause: $rootCause." else ""
         return if (isUsingDebugProvider) {
-            "App Check is paused (${primary.remainingSeconds}s left) after too many attempts. Tap \"Fix App Check\" and switch to reCAPTCHA Enterprise, or register this device's debug UUID first."
+            "App Check is paused (${primary.remainingSeconds}s left) after too many attempts.$causeSuffix Tap \"Fix App Check\" and switch to reCAPTCHA Enterprise, or register this device's debug UUID first."
         } else {
-            "App Check is paused (${primary.remainingSeconds}s left) after too many attempts. Wait for the countdown to finish, then tap Retry."
+            "App Check is paused (${primary.remainingSeconds}s left) after too many attempts.$causeSuffix Force-stop Voxa to clear Firebase's in-memory lockout, then retry."
         }
     }
     val rootDetail = (tokenRefreshError?.localizedMessage ?: lastAppCheckErrorMessage ?: originalError.localizedMessage)
         ?.trim()
         .orEmpty()
-    val lower = rootDetail.lowercase()
+    val effectiveCause = rootCause.ifBlank { rootDetail }
+    val lower = effectiveCause.lowercase()
     return when {
-        isAppCheckRateLimitError(primary) || "too many attempts" in lower ->
-            if (isUsingDebugProvider) {
-                "App Check hit rate limit (Too many attempts). Tap \"Fix App Check\" to switch to reCAPTCHA Enterprise or wait 60s after registering your debug token."
+        isAppCheckRateLimitError(primary) || "too many attempts" in rootDetail.lowercase() ->
+            if (rootCause.isNotEmpty()) {
+                "Firebase App Check locked out (Too many attempts). Real cause: $rootCause. Force-stop Voxa to reset Firebase's retry timer, or tap \"Fix App Check\"."
+            } else if (isUsingDebugProvider) {
+                "Firebase App Check locked out locally (Too many attempts) after an earlier failure. Force-stop Voxa to reset, or tap \"Fix App Check\" to switch to reCAPTCHA Enterprise."
             } else {
-                "App Check hit rate limit (Too many attempts). Wait about 60 seconds, then tap Retry (or tap Fix App Check for Debug Token override)."
+                "Firebase App Check locked out locally (Too many attempts) after an earlier failure. Force-stop Voxa to reset Firebase's in-memory lockout and reveal the exact error."
             }
         "network" in lower || "timeout" in lower || "unable to resolve host" in lower ->
             "Could not verify App Check over your network. Check your internet connection and tap Retry."

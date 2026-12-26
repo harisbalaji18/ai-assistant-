@@ -42,8 +42,6 @@ import org.json.JSONObject
 private const val TAG = "VoxaAiRepository"
 private const val PRIMARY_MODEL_NAME = "gemini-4-hydrogen"
 private const val FALLBACK_MODEL_NAME = "gemini-3.5-flash-lite"
-private const val APP_CHECK_PREFLIGHT_MS = 12_000L
-private const val APP_CHECK_RECOVERY_MS = 12_000L
 private const val PRIMARY_FIRST_TOKEN_TIMEOUT_MS = 9_000L
 private const val PRIMARY_TOTAL_TIMEOUT_MS = 28_000L
 private const val FALLBACK_TIMEOUT_MS = 30_000L
@@ -357,32 +355,8 @@ class VoxaAiRepository(
             )
         }
 
-        var preflightTimedOut = false
-        if (!appCheckReadyThisSession) {
-            // Single-flight preflight check with realistic timeout for reCAPTCHA attestation.
-            // If it fails explicitly, abort immediately instead of firing a second failing call in block().
-            val initialResult = withTimeoutOrNull(APP_CHECK_PREFLIGHT_MS) {
-                ensureAppCheckTokenReady(appContext, forceRefresh = false)
-            }
-            when {
-                initialResult == null -> {
-                    preflightTimedOut = true
-                    Log.w(TAG, "App Check preflight timed out after ${APP_CHECK_PREFLIGHT_MS}ms; attempting request once.")
-                }
-                initialResult.isSuccess -> {
-                    appCheckReadyThisSession = true
-                }
-                else -> {
-                    val err = initialResult.exceptionOrNull()
-                        ?: IllegalStateException("Firebase App Check token exchange failed.")
-                    throw IllegalStateException(
-                        buildAppCheckDiagnosticMessage(err, err, usingDebug),
-                        err
-                    )
-                }
-            }
-        }
-
+        // Let Firebase.ai fetch and cache a single App Check token natively via firebase-appcheck-interop.
+        // Avoid manual preflight timeouts and forceRefresh retries that race or trip RetryManager lockouts.
         return try {
             val value = block()
             appCheckReadyThisSession = true
@@ -394,46 +368,11 @@ class VoxaAiRepository(
                 throw e
             }
             appCheckReadyThisSession = false
-            // Never trigger forceRefresh when rate-limited or after a preflight timeout.
-            if (preflightTimedOut || isAppCheckRateLimitError(e) || getAppCheckCooldownRemainingMs(appContext) > 0L) {
-                recordAppCheckFailure(appContext, e)
-                throw IllegalStateException(
-                    buildAppCheckDiagnosticMessage(e, null, usingDebug),
-                    e
-                )
-            }
-            Log.w(TAG, "Gemini rejected App Check token; performing single refresh retry.", e)
-            val refreshResult = withTimeoutOrNull(APP_CHECK_RECOVERY_MS) {
-                ensureAppCheckTokenReady(appContext, forceRefresh = true)
-            }
-            if (refreshResult?.isSuccess == true) {
-                appCheckReadyThisSession = true
-                try {
-                    block()
-                } catch (retryError: CancellationException) {
-                    throw retryError
-                } catch (retryError: Exception) {
-                    if (isAppCheckError(retryError)) {
-                        recordAppCheckFailure(appContext, retryError)
-                        throw IllegalStateException(
-                            buildAppCheckDiagnosticMessage(retryError, null, usingDebug),
-                            retryError
-                        )
-                    }
-                    throw retryError
-                }
-            } else {
-                val refreshErr = refreshResult?.exceptionOrNull()
-                if (refreshErr != null) {
-                    recordAppCheckFailure(appContext, refreshErr)
-                } else {
-                    recordAppCheckFailure(appContext, e)
-                }
-                throw IllegalStateException(
-                    buildAppCheckDiagnosticMessage(e, refreshErr, usingDebug),
-                    e
-                )
-            }
+            recordAppCheckFailure(appContext, e)
+            throw IllegalStateException(
+                buildAppCheckDiagnosticMessage(e, null, usingDebug),
+                e
+            )
         }
     }
 

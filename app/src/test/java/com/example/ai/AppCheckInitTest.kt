@@ -120,10 +120,36 @@ class AppCheckInitTest {
         configureAppCheck(context, Intent())
 
         assertEquals(0L, getAppCheckCooldownRemainingMs(context))
-        assertEquals(2, metaPrefs.getInt("app_check_schema_version", 0))
+        assertEquals(4, metaPrefs.getInt("app_check_schema_version", 0))
         val status = getAppCheckStatusInfo(context)
         assertFalse(status.isRateLimited)
         assertEquals(0, status.cooldownRemainingSeconds)
+    }
+
+    @Test
+    fun `recordAppCheckFailure skips cooldown for transient network errors`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        recordAppCheckFailure(context, RuntimeException("Unable to resolve host firebaseappcheck.googleapis.com"))
+        assertEquals(0L, getAppCheckCooldownRemainingMs(context))
+        assertFalse(getAppCheckStatusInfo(context).isRateLimited)
+    }
+
+    @Test
+    fun `recordAppCheckFailure preserves real root error when Too many attempts fires later`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val realError = "Error returned from API. code: 403 body: App attestation failed."
+        recordAppCheckFailure(context, RuntimeException(realError))
+        recordAppCheckFailure(context, RuntimeException("Too many attempts."))
+
+        val status = getAppCheckStatusInfo(context)
+        assertEquals(realError, status.lastRootError)
+        val diag = buildAppCheckDiagnosticMessage(
+            originalError = RuntimeException("Too many attempts."),
+            tokenRefreshError = null,
+            isUsingDebugProvider = false
+        )
+        assertTrue("Expected diagnostic message to keep real error, was: $diag", diag.contains(realError))
+        assertTrue("Expected force-stop guidance in diagnostic message, was: $diag", diag.contains("Force-stop"))
     }
 
     @Test

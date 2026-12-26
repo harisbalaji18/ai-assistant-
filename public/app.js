@@ -1775,7 +1775,7 @@
 
   function applyApkSizeLabels(version, sizeLabel, apkPath) {
     if (!sizeLabel) return;
-    const v = version || "2.2";
+    const v = version || "2.4";
     const resolvedPath = apkPath || `/downloads/Voxa-v${v}.apk`;
     const fileName = `Voxa-v${v}.apk`;
     if (els.sidebarApkMeta) {
